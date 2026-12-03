@@ -1,7 +1,13 @@
 /*
- * lvm.c - remplit un dossier avec des fichiers aleatoires pour stresser un LV.
- * Usage : ./lvm <dir> [max_size_MB]     (defaut : 50)
+ * lvm.c - stresse plusieurs volumes avec des fichiers aleatoires.
+ * Usage   : ./lvm <max_size_MB> <dir1> [dir2 ...]
  * Compile : gcc -Wall -o lvm lvm.c
+ *
+ * Regles :
+ *  - creation : dans le dossier qui a le PLUS de place libre
+ *  - edition  : dans le dossier ou le fichier existe deja
+ *  - suppression : toujours autorisee
+ *  - creation/edition seulement si monitor.sh tourne
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +15,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <time.h>
+#include <sys/statvfs.h>
 
 /* Valeurs modifiables */
 #define PIDFILE    "/tmp/lv_monitor.pid"  /* ecrit par monitor.sh        */
@@ -36,6 +43,16 @@ static int monitor_alive(void)
     return errno == EPERM;      /* EPERM = le process existe (il est root) */
 }
 
+/* Octets libres pour un utilisateur normal dans ce dossier (-1 si erreur). */
+static long long free_bytes(const char *dir)
+{
+    struct statvfs st;
+
+    if (statvfs(dir, &st) != 0)
+        return -1;
+    return (long long)st.f_bavail * (long long)st.f_frsize;
+}
+
 /* Ecrit 'size' octets dans 'path' (mode "wb" = creer, "ab" = ajouter).
  * Renvoie 0 si OK, -1 si l'ecriture echoue (disque plein...). */
 static int write_data(const char *path, const char *mode, long size)
@@ -61,29 +78,39 @@ static int write_data(const char *path, const char *mode, long size)
 
 int main(int argc, char *argv[])
 {
-    long max_mb = 50;
+    long max_mb;
+    char **dirs;
+    int ndirs, i;
 
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <dir> [max_size_MB]\n", argv[0]);
+    if (argc < 3) {
+        fprintf(stderr, "Usage: %s <max_size_MB> <dir1> [dir2 ...]\n", argv[0]);
         return 1;
     }
-    if (argc >= 3)
-        max_mb = atol(argv[2]);
+    max_mb = atol(argv[1]);
     if (max_mb < 1)
         max_mb = 50;
+    dirs = argv + 2;
+    ndirs = argc - 2;
 
     srand(time(NULL));
     setvbuf(stdout, NULL, _IOLBF, 0);   /* affiche chaque ligne tout de suite */
 
     while (1) {
-        char path[512];
-        int exists;
+        char name[16], path[512];
+        int owner = -1;                 /* dossier qui contient deja ce nom */
 
-        snprintf(path, sizeof(path), "%s/f%d", argv[1], rand() % SLOTS);
-        exists = (access(path, F_OK) == 0);
+        snprintf(name, sizeof(name), "f%d", rand() % SLOTS);
+        for (i = 0; i < ndirs; i++) {   /* une seule passe : O(nb de dossiers) */
+            snprintf(path, sizeof(path), "%s/%s", dirs[i], name);
+            if (access(path, F_OK) == 0) {
+                owner = i;
+                break;
+            }
+        }
 
-        if (exists && rand() % 100 < DELETE_PCT) {
+        if (owner >= 0 && rand() % 100 < DELETE_PCT) {
             /* Supprimer : toujours autorise */
+            snprintf(path, sizeof(path), "%s/%s", dirs[owner], name);
             unlink(path);
             printf("delete %s\n", path);
         } else if (!monitor_alive()) {
@@ -92,13 +119,21 @@ int main(int argc, char *argv[])
             sleep(MON_WAIT);
             continue;
         } else {
-            /* Taille aleatoire entre 4 KB et max_mb MB */
             long max = max_mb * 1024 * 1024;
-            long size = 4096 + rand() % (max - 4096 + 1);
-            const char *action = exists ? "edit" : "create";
+            long size = 4096 + rand() % (max - 4096 + 1);  /* 4 KB .. max */
+            int target = owner;         /* edition : meme dossier */
 
-            if (write_data(path, exists ? "ab" : "wb", size) == 0) {
-                printf("%s %s (%ld KB)\n", action, path, size / 1024);
+            if (target < 0) {           /* creation : dossier le plus libre */
+                target = 0;
+                for (i = 1; i < ndirs; i++)
+                    if (free_bytes(dirs[i]) > free_bytes(dirs[target]))
+                        target = i;
+            }
+            snprintf(path, sizeof(path), "%s/%s", dirs[target], name);
+
+            if (write_data(path, owner >= 0 ? "ab" : "wb", size) == 0) {
+                printf("%s %s (%ld KB)\n",
+                       owner >= 0 ? "edit" : "create", path, size / 1024);
             } else {
                 printf("write failed (disk full?) on %s - waiting %d s\n",
                        path, FULL_WAIT);
@@ -106,7 +141,6 @@ int main(int argc, char *argv[])
                 continue;
             }
         }
-        fflush(stdout);
         usleep(PAUSE_US);
     }
     return 0;
