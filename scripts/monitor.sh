@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 MOUNT_POINT="${LM_MOUNT_POINT:-/mnt/lvm-manager}"; VG="${LM_VG_NAME:-vg_lvm_manager}"; LV="${LM_LV_NAME:-lv_data}"; THRESHOLD="${LM_THRESHOLD_PERCENT:-90}"; STEP="${LM_EXTENSION_GB:-1}"; MAX_GB="${LM_MAX_LV_GB:-20}"; INTERVAL="${LM_MONITOR_INTERVAL:-5}"; ALLOW="${ALLOW_LV_EXTEND:-NO}"
-log(){ printf '[%s] %s\\n' "$(date '+%F %T')" "$*"; }
+log(){ printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 for c in df vgs lvs lvextend mountpoint awk; do command -v "$c" >/dev/null || { echo "Commande absente : $c" >&2; exit 1; }; done
 [[ "$THRESHOLD" =~ ^([1-9]?[0-9]|100)$ && "$STEP" =~ ^[1-9][0-9]*$ && "$MAX_GB" =~ ^[1-9][0-9]*$ && "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || { echo "Paramètre numérique invalide." >&2; exit 1; }
 [[ "$ALLOW" == YES ]] || log "SIMULATION : extension réelle désactivée (ALLOW_LV_EXTEND=YES requis)."
