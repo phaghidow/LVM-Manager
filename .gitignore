@@ -1,2 +1,4 @@
-/lvm
+build/
 *.o
+*.log
+*.tmp
