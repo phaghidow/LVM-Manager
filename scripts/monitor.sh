@@ -12,7 +12,7 @@ ALLOW="\${ALLOW_LV_EXTEND:-NO}"
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 
-for command in df vgs lvs lvextend mountpoint awk sleep date; do
+for command in df vgs lvs lvextend mountpoint findmnt readlink awk sleep date; do
     command -v "$command" >/dev/null 2>&1 || {
         printf 'Commande absente : %s\n' "$command" >&2
         exit 1
@@ -33,7 +33,11 @@ done
 }
 
 if [[ "$ALLOW" == "YES" ]]; then
-    log "MODE ACTIF : une extension LVM pourra être demandée."
+    if (( EUID != 0 )); then
+        echo "Le mode actif exige les privilèges administrateur." >&2
+        exit 1
+    fi
+    log "MODE ACTIF : une extension LVM pourra être demandée après vérification du montage."
 else
     log "SIMULATION : aucune modification du stockage (ALLOW_LV_EXTEND=YES requis)."
 fi
@@ -43,6 +47,19 @@ while true; do
         log "Point de montage absent ou non monté : $MOUNT_POINT"
         sleep "$INTERVAL"
         continue
+    fi
+
+    if [[ "$ALLOW" == "YES" ]]; then
+        mounted_source="$(findmnt -n -o SOURCE --target "$MOUNT_POINT" 2>/dev/null || true)"
+        expected_device="$(readlink -f "/dev/$VG/$LV" 2>/dev/null || true)"
+        actual_device="$(readlink -f "$mounted_source" 2>/dev/null || true)"
+
+        if [[ -z "$expected_device" || -z "$actual_device" ||
+              "$actual_device" != "$expected_device" ]]; then
+            log "Sécurité : $MOUNT_POINT n'est pas monté depuis /dev/$VG/$LV; aucune extension."
+            sleep "$INTERVAL"
+            continue
+        fi
     fi
 
     used="$(df -P "$MOUNT_POINT" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')"

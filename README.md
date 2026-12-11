@@ -25,7 +25,7 @@ Les modules connexes sont regroupés en **3 fichiers C et 1 script Bash**. Le Ma
 
 ## Pré-requis
 
-Linux, GCC, GNU Make. Pour la surveillance : \`lvm2\`, \`df\`, \`mountpoint\` et les utilitaires GNU usuels.
+Linux, GCC, GNU Make. Pour la surveillance : \`lvm2\`, \`df\`, \`mountpoint\`, \`findmnt\` et les utilitaires GNU usuels.
 
 ## Compilation
 
@@ -58,7 +58,6 @@ Arrêter avec Ctrl+C. Les fichiers restants ne sont pas supprimés automatiqueme
 Préparer et monter manuellement un système de fichiers de TP dédié, puis :
 
 \`\`\`bash
-chmod +x scripts/monitor.sh
 LM_MOUNT_POINT=/mnt/lvm-manager ./build/lvm-manager
 \`\`\`
 
@@ -68,7 +67,7 @@ Dans un autre terminal, le moniteur démarre en simulation :
 LM_MOUNT_POINT=/mnt/lvm-manager ./scripts/monitor.sh
 \`\`\`
 
-Le moniteur ne modifie pas le stockage par défaut. L'extension réelle exige l'opt-in explicite \`ALLOW_LV_EXTEND=YES\`; ne l'utiliser que sur des volumes de TP dédiés, après avoir vérifié les noms VG/LV et les données présentes.
+Le moniteur ne modifie pas le stockage par défaut. En mode actif, il exige l'opt-in explicite \`ALLOW_LV_EXTEND=YES\`, les privilèges administrateur et vérifie que le point de montage correspond exactement au LV indiqué. Ne l'utiliser que sur des volumes de TP dédiés, après avoir vérifié les noms VG/LV et les données présentes.
 
 ## Variables
 
