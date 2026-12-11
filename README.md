@@ -2,6 +2,10 @@
 
 Projet pédagogique en C/POSIX threads et Bash : création et suppression concurrentes de fichiers dans un système de fichiers hébergé sur un volume logique LVM.
 
+## Documentation
+
+- [Guide pratique du laboratoire LVM et de la présentation](docs/GUIDE_LABORATOIRE_LVM.md) : préparation, tests, démonstration, nettoyage et reconstruction du laboratoire.
+
 ## Architecture compacte
 
 - \`src/main.c\` : initialisation, synchronisation et arrêt propre.
