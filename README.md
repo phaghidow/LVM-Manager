@@ -1,90 +1,101 @@
 # LVM Manager
 
-Gestionnaire expérimental LVM en C/POSIX threads et Bash : génération concurrente de fichiers, suivi de l'occupation et démonstration du redimensionnement des volumes logiques.
+Gestionnaire LVM en C et Bash : génération de fichiers dans plusieurs systèmes de fichiers, surveillance de leur occupation et extension contrôlée des volumes logiques.
 
-## Architecture logicielle actuelle
+## Architecture LVM cible
 
-- `src/main.c` : initialisation, synchronisation et arrêt des threads.
-- `src/workers.c` : threads Creator et Deleter, génération des fichiers et journalisation.
-- `src/core.c` : configuration, délais exponentiels (processus de Poisson) et historique CSV.
-- `scripts/monitor.sh` : moniteur Bash de l'architecture historique à un seul LV.
-- `scripts/run-demo.sh` : compilation et lancement de la démonstration historique.
-
-Le générateur conserve deux threads POSIX, un maximum absolu de 100 fichiers simultanés, des fichiers de 10 à 100 Mio et un historique dans `logs/history.csv`.
-
-## Architecture LVM cible du laboratoire
-
-Deux disques virtuels dédiés sont initialisés chacun comme PV, puis réunis dans un VG commun :
+Le laboratoire utilise **deux disques virtuels physiques distincts**, chacun dans son propre VG. Le premier VG héberge deux LV ; le second en héberge un :
 
 ```text
-Disque virtuel 1                  Disque virtuel 2
-      PV1                              PV2
-        \                              /
-         +------ VG vg_lvm_manager ----+
-                        |
-              +---------+---------+
-              |         |         |
-            LV1       LV2       LV3
-           ext4      ext4      ext4
+Disque virtuel 1                         Disque virtuel 2
+      │                                       │
+     PV1                                     PV2
+      │                                       │
+     vg1                                     vg2
+   ┌──┴──┐                                    │
+  lv1   lv2                                  lv3
+   │     │                                    │
+/mnt/lv1 /mnt/lv2                           /mnt/lv3
+
+       lvm (C)                                  monitor.sh (Bash)
+ crée / modifie / supprime              mesure l'usage des 3 volumes
+ des fichiers dans les 3 volumes   ──►  et examine chaque LV à 90 %
+                                        lvextend -r si les conditions
+                                        le permettent
 ```
 
-Les trois LV partagent la capacité du VG. L'espace libre du VG peut être attribué à n'importe quel LV. Si le VG n'a plus d'extents libres, une opération de réallocation depuis un LV donneur vers un LV bénéficiaire peut être envisagée.
+Dans la branche `main`, les supports étaient des fichiers `disk1.img` et `disk2.img` attachés avec `losetup`. Dans la VM, ces images doivent être remplacées par **les deux disques virtuels dédiés** ajoutés à la machine. Le principe LVM reste identique : un PV et un VG par disque, puis les LV indiqués ci-dessus.
 
-**Important :** cette architecture à deux PV et trois LV est la cible du laboratoire. Le code actuellement présent dans cette branche n'implémente pas encore la gestion de trois points de montage ni le transfert automatique d'espace entre LV. `scripts/monitor.sh` et `scripts/run-demo.sh` ciblent encore le LV historique `lv_data`. Ne lancez pas ces scripts en pensant qu'ils pilotent déjà les trois LV.
+## Logique du moniteur
 
-## Règles de sécurité et de redimensionnement
+À chaque cycle, le moniteur relève l'utilisation et l'espace disponible de chacun des trois systèmes de fichiers, ainsi que l'espace libre de `vg1` et `vg2`.
 
-- Ne jamais utiliser le disque système ni le VG système RHEL. Identifier les deux disques de laboratoire avec `lsblk -f` et vérifier leurs tailles et leurs points de montage avant toute opération.
-- Ne jamais réduire la taille d'un disque virtuel dans l'hyperviseur alors qu'il est utilisé comme PV.
-- Pour réduire un LV ext4, il faut arrêter les applications qui l'utilisent, démonter le système de fichiers, vérifier et réduire ext4, puis seulement réduire le LV. Une erreur d'ordre ou une taille cible trop petite peut détruire les données.
-- Le démontage impose une interruption de service : une réduction de LV ext4 n'est pas une opération transparente en continu.
-- Préférer d'abord l'allocation des extents libres du VG. Ne réduire un LV donneur que si sa capacité utilisée permet réellement cette réduction et si les données sont sauvegardées.
+Lorsqu'un volume atteint le seuil (90 % par défaut) :
 
-## Compilation
+1. Il vérifie si **un autre système de fichiers surveillé** dispose déjà d'au moins `ROOM` Mio disponibles. Si oui, il reporte l'extension : le générateur peut continuer à créer de nouveaux fichiers dans le volume le plus libre.
+2. Sinon, il utilise l'espace libre du **VG auquel appartient le LV concerné** pour l'agrandir avec `lvextend -r`.
+3. Si ce VG ne dispose pas d'assez d'espace pour le pas demandé, il peut utiliser le reste disponible.
+4. Si le VG est vide d'extents libres, il signale qu'il faut ajouter de la capacité à ce VG.
 
-Depuis la racine du dépôt :
+**Important :** `vg1` et `vg2` sont indépendants. L'espace libre de `vg2` ne peut pas être directement attribué à `lv1` ou `lv2`, et l'espace libre de `vg1` ne peut pas être directement attribué à `lv3`. Le test `ROOM` sert à éviter une extension prématurée lorsqu'un autre point de montage a de la place ; il ne transfère pas physiquement de l'espace entre les VG. Les LV ne sont jamais réduits automatiquement.
+
+## État de la branche feature/lvm-manager-v1
+
+Cette branche contient actuellement une version réorganisée du générateur C (deux threads POSIX Creator/Deleter, délais de Poisson, maximum de 100 fichiers, tailles configurables de 10 à 100 Mio et historique CSV), mais le générateur et le moniteur présents ciblent encore l'ancien montage unique `/mnt/lvm-manager` et le LV `vg_lvm_manager/lv_data`.
+
+L'architecture multi-disque décrite ci-dessus est la cible à porter depuis `main`. **Les scripts de cette branche ne sont pas encore prêts à gérer `vg1/lv1`, `vg1/lv2` et `vg2/lv3` sur les vrais disques de la VM.** Ne lancez pas l'ancien moniteur en mode actif pour tester cette architecture.
+
+## Identification des disques de la VM
+
+Avant toute initialisation, repérer les disques avec :
 
 ```bash
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
+sudo pvs
+sudo vgs
+sudo lvs -a -o +devices
+```
+
+Les noms des périphériques dépendent de la configuration de la VM. Ne pas supposer que le second disque porte un nom précis. Ne jamais initialiser, formater ou nettoyer le disque système (dans l'environnement actuel, `/dev/nvme0n1`) ni le VG système `rhel`.
+
+## Références de la branche main
+
+Dans `main`, les rôles sont :
+- `setup.sh` : crée/détruit l'ancien laboratoire basé sur des fichiers image loop ;
+- `lvm.c` : générateur de charge multi-montage ;
+- `monitor.sh` : surveille `vg1/lv1`, `vg1/lv2`, `vg2/lv3`.
+
+Le `setup.sh` de `main` utilise des fichiers image et ne doit **pas** être lancé pour préparer les vrais disques de la VM.
+
+## Compilation du code actuel de feature
+
+```bash
+cd ~/LVM-Manager
 make clean
 make
 ```
 
-## Démonstration logicielle actuelle (un seul LV)
+La compilation ne modifie pas le stockage.
 
-La démonstration existante utilise `/mnt/lvm-manager` et `vg_lvm_manager/lv_data`. Elle ne doit être utilisée que si ce LV historique est encore monté et validé :
-
-```bash
-findmnt /mnt/lvm-manager
-sudo lvs -o vg_name,lv_name,lv_size
-sudo vgs vg_lvm_manager
-```
-
-Le moniteur est en simulation par défaut. Le mode actif historique utilise `ALLOW_LV_EXTEND=YES`; ne l'activer que si la cible affichée est vérifiée. Cette démonstration réalise une extension du LV unique, pas une redistribution entre trois LV.
-
-## Paramètres historiques du générateur
+## Paramètres du générateur actuel
 
 | Variable | Défaut | Rôle |
 |---|---:|---|
 | LM_CREATE_RATE | 120 | Taux moyen de création (fichiers/minute) |
 | LM_DELETE_RATE | 1 | Taux moyen de suppression (fichiers/minute) |
 | LM_MAX_FILES | 100 | Nombre maximal de fichiers simultanés |
-| LM_FILE_MIN_MB | 99 | Taille minimale dans la démonstration (Mio) |
-| LM_FILE_MAX_MB | 100 | Taille maximale dans la démonstration (Mio) |
-| LM_DEMO_THRESHOLD | 90 | Seuil historique d'extension (%) |
-| LM_EXTENSION_GB | 1 | Pas d'extension historique (Gio) |
-| LM_MAX_LV_GB | 20 | Plafond historique du LV (Gio) |
+| LM_FILE_MIN_MB | 10 | Taille minimale (Mio) |
+| LM_FILE_MAX_MB | 100 | Taille maximale (Mio) |
 
-Les taux suivent une loi de Poisson : ils représentent des moyennes, pas une cadence fixe. Le délai d'atteinte du seuil dépend de l'espace initial, des tirages aléatoires et des performances de la VM.
+Les taux suivent une loi de Poisson : ils représentent des moyennes, pas une cadence fixe.
 
-## Vérification de l'historique
+## Vérifications
 
 ```bash
-ls -lh /mnt/lvm-manager
-tail -n 10 logs/history.csv
-df -hT /mnt/lvm-manager
+df -hT /mnt/lv1 /mnt/lv2 /mnt/lv3
 sudo pvs
 sudo vgs
-sudo lvs
+sudo lvs -a -o +devices
 ```
 
-Le CSV contient `timestamp,operation,filename,size_mb`.
+L'historique du générateur actuel est stocké dans `logs/history.csv` (timestamp, opération, nom du fichier et taille).
