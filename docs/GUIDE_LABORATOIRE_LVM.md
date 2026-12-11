@@ -141,9 +141,42 @@ tail -n 10 logs/history.csv
 
 L'historique CSV contient les colonnes `timestamp,operation,filename,size_mb`.
 
-## 5. Tester le moniteur en simulation
+## 5. Démonstration automatique de bout en bout
 
-Dans un autre terminal, depuis le dépôt :
+Une fois le laboratoire monté, il n'est plus nécessaire de lancer séparément la compilation, le programme C et le moniteur.
+
+Depuis la racine du dépôt :
+
+```bash
+chmod +x scripts/run-demo.sh
+./scripts/run-demo.sh
+```
+
+Le lanceur vérifie que `/mnt/lvm-manager` correspond bien à `/dev/vg_lvm_manager/lv_data`, compile le projet, demande les droits administrateur, démarre le moniteur Bash et lance le programme C. Un deuxième terminal affiche les mesures du moniteur en temps réel.
+
+Le lanceur utilise le mode actif uniquement après cette vérification stricte du montage. Le moniteur conserve la simulation par défaut lorsqu'il est exécuté manuellement sans `ALLOW_LV_EXTEND=YES`.
+
+Pour rendre la démonstration visible plus rapidement, le lanceur utilise par défaut un seuil de 40 %, un intervalle de 3 secondes, un taux initial de création de 12 opérations/minute et un taux initial de suppression de 0,5 opération/minute. Le seuil normal du moniteur reste 90 %. Pour utiliser 90 % pendant la démonstration :
+
+```bash
+LM_DEMO_THRESHOLD=90 ./scripts/run-demo.sh
+```
+
+L'extension est réalisée par pas de 1 Gio, avec un plafond de 20 Gio. Elle n'est possible que si le VG possède l'espace nécessaire et si le plafond du LV n'est pas dépassé. Avec Ctrl+C dans le terminal du programme C, le lanceur arrête également le moniteur. Les fichiers restants et l'historique CSV sont conservés.
+
+Pour examiner les résultats après l'arrêt :
+
+```bash
+ls -lh /mnt/lvm-manager
+tail -n 10 logs/history.csv
+df -hT /mnt/lvm-manager
+sudo lvs
+sudo vgs
+```
+
+### Test manuel en simulation (sans extension réelle)
+
+Pour observer uniquement la décision du moniteur, sans modifier le LV, lancer dans un terminal :
 
 ```bash
 cd ~/LVM-Manager
@@ -156,21 +189,7 @@ LM_MONITOR_INTERVAL=3 \
 ./scripts/monitor.sh
 ```
 
-Le seuil à 1 % est choisi uniquement pour rendre le test observable rapidement. Le seuil normal du projet est 90 %.
-
-Le moniteur doit être lancé avec **sudo**, car les commandes `vgs` et `lvs` ont besoin des droits administrateur pour lire les métadonnées LVM. À chaque cycle, il affiche le pourcentage d'occupation et le seuil configuré. Le mode par défaut est **SIMULATION** : le script affiche la commande d'extension proposée mais ne modifie pas le LV. Arrêter avec Ctrl+C.
-
-Le calcul des tailles est effectué en octets afin de ne pas tronquer les valeurs décimales en Gio. Le script ne propose un agrandissement que si le pas complet (`LM_EXTENSION_GB`, 1 Gio par défaut) tient à la fois dans l'espace libre du VG et sous le plafond `LM_MAX_LV_GB` (20 Gio par défaut).
-
-Pour expliquer le calcul, présenter :
-- le pourcentage utilisé fourni par `df` ;
-- l'espace libre du VG fourni par `vgs` ;
-- la taille du LV fournie par `lvs` ;
-- le seuil, le pas d'extension et la taille maximale configurés.
-
-**Pour cette séance, ne pas activer le mode réel.** Ne pas définir `ALLOW_LV_EXTEND=YES`. La simulation suffit à démontrer la logique et évite toute modification du stockage pendant la présentation.
-
-Résultat du test sur RHEL 10.3 : avec une occupation de 4 % et un seuil de test de 1 %, le moniteur a détecté le dépassement et affiché la proposition `lvextend -r -L +1G vg_lvm_manager/lv_data`. Après arrêt, le LV était toujours à 10 Gio et le VG conservait 10 Gio libres : aucune modification du stockage n'avait eu lieu.
+Sans la variable `ALLOW_LV_EXTEND=YES`, le moniteur affiche la commande proposée mais ne modifie pas le stockage. Arrêter avec Ctrl+C.
 
 ## 6. Comprendre le code avant la présentation
 
@@ -192,14 +211,16 @@ Notions à savoir expliquer :
 
 ## 7. Déroulement conseillé de la présentation
 
-1. Annoncer le besoin : simuler une charge de stockage et surveiller l'espace.
-2. Montrer le disque de TP et expliquer PV, VG, LV, XFS et le point de montage.
-3. Présenter l'organisation des fichiers source et le Makefile.
-4. Compiler avec `make`.
-5. Lancer le programme et identifier les deux threads dans les messages CREATE/DELETE.
-6. Montrer les fichiers générés et les nouvelles lignes de `logs/history.csv`.
-7. Lancer le moniteur dans un autre terminal et expliquer la simulation au seuil choisi.
-8. Conclure en distinguant l'extension simulée de l'extension réelle, volontairement non activée pendant la démonstration.
+1. Annoncer le besoin : générer une charge de stockage, observer son évolution et automatiser la décision d'extension.
+2. Présenter le disque de TP et expliquer PV, VG, LV, XFS et le point de montage.
+3. Présenter les trois modules C, le fichier d'en-tête, le Makefile et le moniteur Bash.
+4. Depuis la racine du dépôt, lancer une seule commande : `./scripts/run-demo.sh`.
+5. Dans le premier terminal, montrer les messages `[CREATE]` et `[DELETE]` des deux threads.
+6. Dans le deuxième terminal, montrer le pourcentage d'occupation, le seuil et la décision d'extension.
+7. Vérifier l'évolution de la taille du LV avec `sudo lvs` et du système de fichiers avec `df -hT /mnt/lvm-manager`.
+8. Arrêter avec Ctrl+C et expliquer que le lanceur arrête également le moniteur.
+
+Le seuil de démonstration est de 40 % par défaut afin de rendre le mécanisme visible plus rapidement. Le seuil normal du moniteur est de 90 % ; il peut être utilisé avec `LM_DEMO_THRESHOLD=90`.
 
 ## 8. Nettoyer le laboratoire pour refaire l'exercice
 
