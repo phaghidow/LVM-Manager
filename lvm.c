@@ -20,27 +20,20 @@ typedef struct { char path[1024]; state_t state; size_t bytes; } file_t;
 static file_t files[MAX_CAPACITY];
 static size_t limit_files=100, active_files=0, min_mb=10, max_mb=100;
 static char target_dir[768];
-static double create_rate=0.15, delete_rate=0.12;
+static double create_interval=0.5, delete_interval=4.0;
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond=PTHREAD_COND_INITIALIZER;
 static int stopping=0;
 static unsigned long serial=0;
 
-static double uniform01(unsigned int *seed) {
-    return ((double)rand_r(seed)+1.0)/((double)RAND_MAX+2.0);
-}
-static double poisson_seconds(double lambda, unsigned int *seed) {
-    double t=-log(uniform01(seed))/lambda;
-    if(t>30.0)t=30.0;
-    if(t<0.05)t=0.05;
-    return t;
-}
-static int wait_poisson(double lambda,unsigned int *seed) {
-    double d=poisson_seconds(lambda,seed);
+
+
+static int wait_interval(double seconds) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME,&ts);
-    ts.tv_sec+=(time_t)d;
-    ts.tv_nsec+=(long)((d-(time_t)d)*1e9);
+    time_t whole=(time_t)seconds;
+    ts.tv_sec+=whole;
+    ts.tv_nsec+=(long)((seconds-(double)whole)*1e9);
     if(ts.tv_nsec>=1000000000L){ts.tv_sec++;ts.tv_nsec-=1000000000L;}
     pthread_mutex_lock(&mutex);
     while(!stopping) {
@@ -96,7 +89,7 @@ static int reserve_slot(void) {
 static void *creator(void *unused) {
     (void)unused;
     unsigned int seed=(unsigned int)time(NULL)^(unsigned int)getpid()^0x13579BDFu;
-    while(wait_poisson(create_rate,&seed)==0) {
+    while(wait_interval(create_interval)==0) {
         int idx=reserve_slot(); if(idx<0)break;
         struct statvfs sv;
         if(statvfs(target_dir,&sv)!=0) {
@@ -130,7 +123,7 @@ static void *creator(void *unused) {
 static void *deleter(void *unused) {
     (void)unused;
     unsigned int seed=(unsigned int)time(NULL)^(unsigned int)getpid()^0x2468ACE0u;
-    while(wait_poisson(delete_rate,&seed)==0) {
+    while(wait_interval(delete_interval)==0) {
         pthread_mutex_lock(&mutex);
         size_t count=0;
         for(size_t i=0;i<limit_files;i++)if(files[i].state==ACTIVE)count++;
@@ -160,7 +153,7 @@ static size_t env_size(const char *key,size_t fallback) {
     char *end=NULL;unsigned long v=strtoul(s,&end,10);
     return end&&!*end&&v>0?(size_t)v:fallback;
 }
-static double env_rate(const char *key,double fallback) {
+static double env_double(const char *key,double fallback) {
     const char *s=getenv(key);if(!s||!*s)return fallback;
     char *end=NULL;double v=strtod(s,&end);
     return end&&!*end&&v>0?v:fallback;
@@ -173,12 +166,12 @@ int main(int argc,char **argv) {
     if(stat(target_dir,&st)||!S_ISDIR(st.st_mode)){fprintf(stderr,"Repertoire invalide: %s\n",target_dir);return 1;}
     min_mb=env_size("MIN_MB",10);max_mb=env_size("MAX_MB",100);
     limit_files=env_size("MAX_FILES",100);
-    create_rate=env_rate("CREATE_RATE",0.15);delete_rate=env_rate("DELETE_RATE",0.12);
+    create_interval=env_double("CREATE_INTERVAL",0.5);delete_interval=env_double("DELETE_INTERVAL",4.0);
     if(max_mb<min_mb||limit_files>MAX_CAPACITY){fprintf(stderr,"Config invalide: MAX_MB>=MIN_MB et MAX_FILES<=100\n");return 1;}
     mkdir("logs",0755);setvbuf(stdout,NULL,_IOLBF,0);
-    printf("=== Generateur LVM | 2 threads POSIX + loi de Poisson ===\n");
+    printf("=== Generateur LVM | 2 threads POSIX ===\n");
     printf("Dossier: %s | taille: %zu-%zu Mio | limite: %zu fichiers\n",target_dir,min_mb,max_mb,limit_files);
-    printf("Lambda creation=%.3f/s | suppression=%.3f/s | Ctrl+C pour arreter\n",create_rate,delete_rate);
+    printf("Intervalle creation=%.2f s | suppression=%.2f s | Ctrl+C pour arreter\n",create_interval,delete_interval);
     sigset_t set;sigemptyset(&set);sigaddset(&set,SIGINT);sigaddset(&set,SIGTERM);
     pthread_sigmask(SIG_BLOCK,&set,NULL);
     pthread_t tc,td;
