@@ -15,7 +15,7 @@ log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 
 for command in df vgs lvs lvextend mountpoint findmnt readlink awk sleep date; do
     command -v "$command" >/dev/null 2>&1 || {
-        printf 'Commande absente : %s\n' "$command" >&2
+        printf '[FATAL] Commande absente : %s\n' "$command" >&2
         exit 1
     }
 done
@@ -24,27 +24,26 @@ done
    "$STEP" =~ ^[1-9][0-9]*$ &&
    "$MAX_GB" =~ ^[1-9][0-9]*$ &&
    "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || {
-    echo "Paramètre numérique invalide." >&2
+    echo "[FATAL] Paramètre numérique invalide." >&2
     exit 1
 }
 
 [[ "$VG" =~ ^[A-Za-z0-9_.+-]+$ && "$LV" =~ ^[A-Za-z0-9_.+-]+$ ]] || {
-    echo "Nom VG/LV invalide." >&2
+    echo "[FATAL] Nom VG/LV invalide." >&2
     exit 1
 }
 
 if (( EUID != 0 )); then
-    echo "Le moniteur doit être lancé avec sudo pour lire les métadonnées LVM." >&2
+    echo "[FATAL] Le moniteur doit être lancé avec sudo." >&2
     exit 1
 fi
 
-# PID file : permet au lanceur global d'arrêter proprement le moniteur.
 PID_FILE="${LM_MONITOR_PID_FILE:-/tmp/lvm-manager-monitor.pid}"
 umask 077
 if [[ -e "$PID_FILE" ]]; then
     old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
     if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
-        echo "Un moniteur semble déjà actif (PID $old_pid)." >&2
+        echo "[FATAL] Un moniteur semble déjà actif (PID $old_pid)." >&2
         exit 1
     fi
     rm -f "$PID_FILE"
@@ -57,39 +56,44 @@ STEP_BYTES=$((STEP * GIB_BYTES))
 MAX_BYTES=$((MAX_GB * GIB_BYTES))
 
 if [[ "$ALLOW" == "YES" ]]; then
-    log "MODE ACTIF : une extension LVM pourra être demandée après vérification du montage."
+    log "MODE ACTIF : extension réelle autorisée après contrôle strict du montage."
 else
-    log "SIMULATION : aucune modification du stockage (ALLOW_LV_EXTEND=YES requis)."
+    log "MODE SIMULATION : aucune modification LVM ne sera effectuée."
 fi
+log "Cible : $VG/$LV | seuil : $THRESHOLD% | pas : +$STEP Gio | plafond : $MAX_GB Gio"
+log "Surveillance : toutes les $INTERVAL secondes | montage : $MOUNT_POINT"
 
 while true; do
     if ! mountpoint -q "$MOUNT_POINT"; then
-        log "Point de montage absent ou non monté : $MOUNT_POINT"
+        log "[ATTENTION] Point de montage indisponible : $MOUNT_POINT"
         sleep "$INTERVAL"
         continue
     fi
 
-    if [[ "$ALLOW" == "YES" ]]; then
-        mounted_source="$(findmnt -n -o SOURCE --target "$MOUNT_POINT" 2>/dev/null || true)"
-        expected_device="$(readlink -f "/dev/$VG/$LV" 2>/dev/null || true)"
-        actual_device="$(readlink -f "$mounted_source" 2>/dev/null || true)"
+    mounted_source="$(findmnt -n -o SOURCE --target "$MOUNT_POINT" 2>/dev/null || true)"
+    expected_device="$(readlink -f "/dev/$VG/$LV" 2>/dev/null || true)"
+    actual_device="$(readlink -f "$mounted_source" 2>/dev/null || true)"
 
-        if [[ -z "$expected_device" || -z "$actual_device" ||
-              "$actual_device" != "$expected_device" ]]; then
-            log "Sécurité : $MOUNT_POINT n'est pas monté depuis /dev/$VG/$LV; aucune extension."
-            sleep "$INTERVAL"
-            continue
-        fi
+    if [[ -z "$expected_device" || -z "$actual_device" ||
+          "$actual_device" != "$expected_device" ]]; then
+        log "[SECURITE] Montage différent de /dev/$VG/$LV : aucune extension."
+        sleep "$INTERVAL"
+        continue
     fi
 
     used="$(df -P "$MOUNT_POINT" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')"
+    current_human="$(lvs --noheadings --units g --nosuffix -o lv_size "$VG/$LV" 2>/dev/null | awk 'NF {printf "%.2f Gio", $1; exit}')"
+    free_human="$(vgs --noheadings --units g --nosuffix -o vg_free "$VG" 2>/dev/null | awk 'NF {printf "%.2f Gio", $1; exit}')"
+
     if [[ "$used" =~ ^[0-9]+$ ]]; then
-        log "Occupation : ${used}% | Seuil de déclenchement : ${THRESHOLD}%."
+        log "[MESURE] Occupation : ${used}% | LV : ${current_human:-inconnu} | Libre VG : ${free_human:-inconnu} | Seuil : ${THRESHOLD}%"
     else
-        log "Impossible de lire le pourcentage d'occupation de $MOUNT_POINT."
+        log "[ERREUR] Lecture du taux d'occupation impossible."
+        sleep "$INTERVAL"
+        continue
     fi
 
-    if [[ "$used" =~ ^[0-9]+$ ]] && (( used >= THRESHOLD )); then
+    if (( used >= THRESHOLD )); then
         free_bytes="$(vgs --noheadings --units b --nosuffix -o vg_free "$VG" 2>/dev/null |
             awk 'NF {print int($1); exit}' || true)"
         current_bytes="$(lvs --noheadings --units b --nosuffix -o lv_size "$VG/$LV" 2>/dev/null |
@@ -98,20 +102,27 @@ while true; do
         if [[ "$free_bytes" =~ ^[0-9]+$ && "$current_bytes" =~ ^[0-9]+$ ]]; then
             remaining_bytes=$((MAX_BYTES - current_bytes))
 
-            # N'ajouter que le pas complet si l'espace libre et le plafond le permettent.
             if (( free_bytes >= STEP_BYTES && remaining_bytes >= STEP_BYTES )); then
                 if [[ "$ALLOW" == "YES" ]]; then
-                    log "Demande d'extension de +${STEP}G pour $VG/$LV."
-                    lvextend -r -L "+${STEP}G" "$VG/$LV"
-                    df -h "$MOUNT_POINT"
+                    log "[ALERTE] Seuil atteint : ${used}% >= ${THRESHOLD}%."
+                    log "[ACTION] Demande lvextend -r : +${STEP} Gio sur $VG/$LV."
+                    if lvextend -r -L "+${STEP}G" "$VG/$LV"; then
+                        new_size="$(lvs --noheadings --units g --nosuffix -o lv_size "$VG/$LV" | awk 'NF {printf "%.2f Gio", $1; exit}')"
+                        new_used="$(df -P "$MOUNT_POINT" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')"
+                        log "[SUCCES] Extension terminée. Nouvelle taille LV : $new_size."
+                        log "[SUCCES] Nouvelle occupation après extension : ${new_used}%."
+                        df -hT "$MOUNT_POINT" | while IFS= read -r line; do log "[DF] $line"; done
+                    else
+                        log "[ECHEC] lvextend a échoué. Vérifier les messages LVM ci-dessus."
+                    fi
                 else
-                    log "Simulation : lvextend -r -L +${STEP}G $VG/$LV"
+                    log "[SIMULATION] Seuil atteint : lvextend -r -L +${STEP}G $VG/$LV"
                 fi
             else
-                log "Aucune extension possible avec un pas complet de ${STEP}G (espace VG insuffisant ou plafond de ${MAX_GB}G atteint)."
+                log "[LIMITE] Extension impossible : espace VG insuffisant ou plafond de ${MAX_GB} Gio atteint."
             fi
         else
-            log "Lecture des tailles VG/LV impossible; vérifier les noms et les droits LVM."
+            log "[ERREUR] Impossible de lire les tailles du VG/LV."
         fi
     fi
 
