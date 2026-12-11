@@ -2,7 +2,6 @@
 
 #include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,13 +9,18 @@
 #include <time.h>
 #include <unistd.h>
 
-int manager_wait_seconds(manager_t *manager, unsigned int seconds)
+int manager_wait_milliseconds(manager_t *manager, unsigned int milliseconds)
 {
     struct timespec deadline;
     int result = 0;
 
     (void)clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += (time_t)seconds;
+    deadline.tv_sec += (time_t)(milliseconds / 1000U);
+    deadline.tv_nsec += (long)(milliseconds % 1000U) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        ++deadline.tv_sec;
+        deadline.tv_nsec -= 1000000000L;
+    }
 
     pthread_mutex_lock(&manager->mutex);
     while (!manager->stopping && result != ETIMEDOUT) {
@@ -76,6 +80,7 @@ int main(void)
     int error;
 
     memset(&manager, 0, sizeof manager);
+    (void)setvbuf(stdout, NULL, _IOLBF, 0);
 
     if (config_prepare_directories() != 0) {
         perror("Préparation du dossier logs");
@@ -140,9 +145,21 @@ int main(void)
         return 1;
     }
 
-    printf("LVM Manager actif sur %s (%zu fichiers détectés, plafond %u).\n",
-           manager.mount_point, manager.active_files, config_max_files());
-    puts("Arrêt propre avec Ctrl+C.");
+    puts("============================================================");
+    puts("             LVM MANAGER - GENERATEUR C");
+    puts("============================================================");
+    printf("[CONFIG] Montage             : %s\n", manager.mount_point);
+    printf("[CONFIG] Fichiers actifs     : %zu / %u\n",
+           manager.active_files, config_max_files());
+    printf("[CONFIG] Taille des fichiers: %u a %u Mio\n",
+           config_file_min_mb(), config_file_max_mb());
+    printf("[CONFIG] Creation cible     : %.2f fichiers/min\n",
+           config_initial_create_rate());
+    printf("[CONFIG] Suppression cible  : %.2f fichiers/min\n",
+           config_initial_delete_rate());
+    printf("[CONFIG] Historique         : %s\n", manager.history_file);
+    puts("[THREAD] Creator et Deleter demarrent; Ctrl+C pour arreter.");
+    puts("------------------------------------------------------------");
 
     error = pthread_create(&creator, NULL, creator_thread, &manager);
     if (error == 0)
@@ -174,7 +191,8 @@ int main(void)
 
     pthread_cond_destroy(&manager.condition);
     pthread_mutex_destroy(&manager.mutex);
-    puts("Arrêt terminé; les fichiers restants sont conservés.");
+    puts("------------------------------------------------------------");
+    puts("[STOP] Arret termine; les fichiers restants sont conserves.");
 
     return creator_started && deleter_started ? 0 : 1;
 }
