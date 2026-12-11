@@ -26,18 +26,20 @@ int config_prepare_directories(void);
 const char *config_mount_point(void);
 const char *config_history_file(void);
 unsigned int config_max_files(void);
+unsigned int config_file_min_mb(void);
+unsigned int config_file_max_mb(void);
 double config_initial_create_rate(void);
 double config_initial_delete_rate(void);
 
 /* Poisson timing and CSV history */
-unsigned int poisson_delay_seconds(double lambda_per_minute, unsigned int *seed);
+unsigned int poisson_delay_milliseconds(double lambda_per_minute, unsigned int *seed);
 int history_initialize(const char *path);
 int history_append(const char *path, const char *operation,
                    const char *filename, unsigned int size_mb);
 double history_rate_per_minute(const char *path, const char *operation);
 
 /* Shared manager state and workers */
-int manager_wait_seconds(manager_t *manager, unsigned int seconds);
+int manager_wait_milliseconds(manager_t *manager, unsigned int milliseconds);
 void manager_request_stop(manager_t *manager);
 void *creator_thread(void *argument);
 void *deleter_thread(void *argument);
