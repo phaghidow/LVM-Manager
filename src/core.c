@@ -12,18 +12,29 @@
 int config_prepare_directories(void)
 {
     struct stat st;
-
-    if (mkdir("logs", 0755) == 0)
-        return 0;
-    if (errno != EEXIST || stat("logs", &st) != 0 || !S_ISDIR(st.st_mode))
-        return -1;
+    if (mkdir("logs", 0755) == 0) return 0;
+    if (errno != EEXIST || stat("logs", &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
     return 0;
 }
 
-const char *config_mount_point(void)
+int config_load_mount_points(manager_t *manager)
 {
-    const char *value = getenv("LM_MOUNT_POINT");
-    return value && *value ? value : LM_DEFAULT_MOUNT_POINT;
+    const char *value = getenv("LM_MOUNT_POINTS");
+    char buffer[LM_MOUNT_COUNT * 512];
+    char *save = NULL, *token;
+
+    if (!value || !*value) value = LM_DEFAULT_MOUNT_POINTS;
+    if (strlen(value) >= sizeof buffer) return -1;
+    strcpy(buffer, value);
+
+    for (token = strtok_r(buffer, ":", &save); token;
+         token = strtok_r(NULL, ":", &save)) {
+        size_t n = strlen(token);
+        if (n == 0 || n >= sizeof manager->mount_points[0] ||
+            manager->mount_count >= LM_MOUNT_COUNT) return -1;
+        strcpy(manager->mount_points[manager->mount_count++], token);
+    }
+    return manager->mount_count == LM_MOUNT_COUNT ? 0 : -1;
 }
 
 const char *config_history_file(void)
@@ -37,94 +48,62 @@ static double config_rate(const char *name, double fallback)
     const char *value = getenv(name);
     char *end = NULL;
     double rate;
-
-    if (!value || !*value)
-        return fallback;
-
+    if (!value || !*value) return fallback;
     rate = strtod(value, &end);
     if (end == value || *end != '\0' || !isfinite(rate) ||
-        rate < 0.01 || rate > 10000.0)
-        return fallback;
-
+        rate < 0.01 || rate > 10000.0) return fallback;
     return rate;
 }
 
-double config_initial_create_rate(void)
-{
-    return config_rate("LM_CREATE_RATE", LM_DEFAULT_CREATE_RATE);
-}
-
-double config_initial_delete_rate(void)
-{
-    return config_rate("LM_DELETE_RATE", LM_DEFAULT_DELETE_RATE);
-}
+double config_initial_create_rate(void) { return config_rate("LM_CREATE_RATE", LM_DEFAULT_CREATE_RATE); }
+double config_initial_delete_rate(void) { return config_rate("LM_DELETE_RATE", LM_DEFAULT_DELETE_RATE); }
 
 static unsigned int config_file_size(const char *name, unsigned int fallback)
 {
     const char *value = getenv(name);
     char *end = NULL;
     unsigned long size;
-
-    if (!value || !*value)
-        return fallback;
-
+    if (!value || !*value) return fallback;
     size = strtoul(value, &end, 10);
-    if (end == value || *end != '\0' ||
-        size < LM_MIN_FILE_MB || size > LM_MAX_FILE_MB)
+    if (end == value || *end != '\0' || size < LM_MIN_FILE_MB || size > LM_MAX_FILE_MB)
         return fallback;
-
     return (unsigned int)size;
 }
 
 unsigned int config_file_min_mb(void)
 {
-    unsigned int minimum = config_file_size("LM_FILE_MIN_MB", LM_MIN_FILE_MB);
-    unsigned int maximum = config_file_size("LM_FILE_MAX_MB", LM_MAX_FILE_MB);
-    return minimum <= maximum ? minimum : LM_MIN_FILE_MB;
+    unsigned int a = config_file_size("LM_FILE_MIN_MB", 40);
+    unsigned int b = config_file_size("LM_FILE_MAX_MB", 60);
+    return a <= b ? a : 40;
 }
-
 unsigned int config_file_max_mb(void)
 {
-    unsigned int minimum = config_file_size("LM_FILE_MIN_MB", LM_MIN_FILE_MB);
-    unsigned int maximum = config_file_size("LM_FILE_MAX_MB", LM_MAX_FILE_MB);
-    return maximum >= minimum ? maximum : LM_MAX_FILE_MB;
+    unsigned int a = config_file_size("LM_FILE_MIN_MB", 40);
+    unsigned int b = config_file_size("LM_FILE_MAX_MB", 60);
+    return b >= a ? b : 60;
 }
 
-/* The environment may lower the cap for short, controlled tests, never raise it. */
 unsigned int config_max_files(void)
 {
     const char *value = getenv("LM_MAX_FILES");
     char *end = NULL;
     unsigned long count;
-
-    if (!value || !*value)
-        return LM_HARD_MAX_FILES;
-
+    if (!value || !*value) return LM_HARD_MAX_FILES;
     count = strtoul(value, &end, 10);
     if (end == value || *end != '\0' || count == 0 || count > LM_HARD_MAX_FILES)
         return LM_HARD_MAX_FILES;
-
     return (unsigned int)count;
 }
 
-/* Exponential inter-arrival time in milliseconds for a Poisson process. */
+/* Exponential inter-arrival time: lambda events/minute => mean 60/lambda seconds. */
 unsigned int poisson_delay_milliseconds(double lambda, unsigned int *seed)
 {
-    double uniform;
-    double delay;
-
-    if (lambda <= 0.0 || !seed)
-        return 60000U;
-
-    uniform = ((double)rand_r(seed) + 1.0) /
-              ((double)RAND_MAX + 2.0);
-    delay = -log(uniform) * 60000.0 / lambda;
-
-    if (!isfinite(delay) || delay > 3600000.0)
-        return 3600000U;
-    if (delay < 50.0)
-        return 50U;
-
+    double u, delay;
+    if (lambda <= 0.0 || !seed) return 60000U;
+    u = ((double)rand_r(seed) + 1.0) / ((double)RAND_MAX + 2.0);
+    delay = -log(u) * 60000.0 / lambda;
+    if (!isfinite(delay) || delay > 3600000.0) return 3600000U;
+    if (delay < 50.0) return 50U;
     return (unsigned int)delay;
 }
 
@@ -132,31 +111,15 @@ static pthread_mutex_t history_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 int history_initialize(const char *path)
 {
-    FILE *file;
+    FILE *f;
     long length;
-
     pthread_mutex_lock(&history_mutex);
-    file = fopen(path, "a+");
-    if (!file) {
-        pthread_mutex_unlock(&history_mutex);
-        return -1;
-    }
-
-    if (fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
-        pthread_mutex_unlock(&history_mutex);
-        return -1;
-    }
-
-    length = ftell(file);
-    if (length == 0)
-        (void)fputs("timestamp,operation,filename,size_mb\n", file);
-
-    if (fclose(file) != 0) {
-        pthread_mutex_unlock(&history_mutex);
-        return -1;
-    }
-
+    f = fopen(path, "a+");
+    if (!f) { pthread_mutex_unlock(&history_mutex); return -1; }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); pthread_mutex_unlock(&history_mutex); return -1; }
+    length = ftell(f);
+    if (length == 0) (void)fputs("timestamp,operation,filename,size_mb,mount_point\n", f);
+    if (fclose(f) != 0) { pthread_mutex_unlock(&history_mutex); return -1; }
     pthread_mutex_unlock(&history_mutex);
     return 0;
 }
@@ -164,56 +127,14 @@ int history_initialize(const char *path)
 int history_append(const char *path, const char *operation,
                    const char *filename, unsigned int size_mb)
 {
-    FILE *file;
+    FILE *f;
     int result = 0;
-
     pthread_mutex_lock(&history_mutex);
-    file = fopen(path, "a");
-    if (!file) {
-        pthread_mutex_unlock(&history_mutex);
-        return -1;
-    }
-
-    if (fprintf(file, "%lld,%s,%s,%u\n",
-                (long long)time(NULL), operation, filename, size_mb) < 0)
-        result = -1;
-    if (fclose(file) != 0)
-        result = -1;
-
+    f = fopen(path, "a");
+    if (!f) { pthread_mutex_unlock(&history_mutex); return -1; }
+    if (fprintf(f, "%lld,%s,%s,%u\n", (long long)time(NULL),
+                operation, filename, size_mb) < 0) result = -1;
+    if (fclose(f) != 0) result = -1;
     pthread_mutex_unlock(&history_mutex);
     return result;
-}
-
-/* Number of events recorded during the preceding 60 seconds (statistics only). */
-double history_rate_per_minute(const char *path, const char *wanted_operation)
-{
-    FILE *file;
-    char line[1024];
-    char operation[32];
-    char filename[512];
-    long long timestamp;
-    unsigned int size_mb;
-    unsigned int count = 0;
-    time_t now = time(NULL);
-
-    pthread_mutex_lock(&history_mutex);
-    file = fopen(path, "r");
-    if (!file) {
-        pthread_mutex_unlock(&history_mutex);
-        return 0.0;
-    }
-
-    (void)fgets(line, sizeof line, file);
-    while (fgets(line, sizeof line, file)) {
-        if (sscanf(line, "%lld,%31[^,],%511[^,],%u",
-                   &timestamp, operation, filename, &size_mb) == 4 &&
-            strcmp(operation, wanted_operation) == 0 &&
-            timestamp <= (long long)now &&
-            (long long)now - timestamp <= 60)
-            ++count;
-    }
-
-    fclose(file);
-    pthread_mutex_unlock(&history_mutex);
-    return (double)count;
 }
