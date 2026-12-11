@@ -125,15 +125,15 @@ int history_initialize(const char *path)
 }
 
 int history_append(const char *path, const char *operation,
-                   const char *filename, unsigned int size_mb)
+                   const char *filename, unsigned int size_mb, const char *mount_point)
 {
     FILE *f;
     int result = 0;
     pthread_mutex_lock(&history_mutex);
     f = fopen(path, "a");
     if (!f) { pthread_mutex_unlock(&history_mutex); return -1; }
-    if (fprintf(f, "%lld,%s,%s,%u\n", (long long)time(NULL),
-                operation, filename, size_mb) < 0) result = -1;
+    if (fprintf(f, "%lld,%s,%s,%u,%s\n", (long long)time(NULL),
+                operation, filename, size_mb, mount_point ? mount_point : "") < 0) result = -1;
     if (fclose(f) != 0) result = -1;
     pthread_mutex_unlock(&history_mutex);
     return result;
