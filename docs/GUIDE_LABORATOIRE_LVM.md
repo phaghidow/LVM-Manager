@@ -98,7 +98,7 @@ Ouvrir un deuxième terminal et exécuter :
     LM_MAX_FILES=100 \
     LM_CREATE_RATE=120 \
     LM_DELETE_RATE=1 \
-    LM_FILE_MIN_MB=95 \
+    LM_FILE_MIN_MB=99 \
     LM_FILE_MAX_MB=100 \
     ./build/lvm-manager
 
@@ -147,7 +147,7 @@ La première commande affiche les fichiers ciblés ; vérifier la liste avant d'
 | LM_CREATE_RATE | 120 | Taux moyen de création par minute |
 | LM_DELETE_RATE | 1 | Taux moyen de suppression par minute |
 | LM_MAX_FILES | 100 | Nombre maximal de fichiers simultanés |
-| LM_FILE_MIN_MB | 95 | Taille minimale des fichiers (Mio) |
+| LM_FILE_MIN_MB | 99 | Taille minimale des fichiers (Mio) |
 | LM_FILE_MAX_MB | 100 | Taille maximale des fichiers (Mio) |
 
 Les taux sont des moyennes, pas des délais fixes. La durée avant d'atteindre 90 % dépend de l'espace déjà utilisé, des tirages aléatoires et des performances de la machine.
