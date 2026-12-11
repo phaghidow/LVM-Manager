@@ -68,6 +68,12 @@ while true; do
     fi
 
     used="$(df -P "$MOUNT_POINT" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')"
+    if [[ "$used" =~ ^[0-9]+$ ]]; then
+        log "Occupation : ${used}% | Seuil de déclenchement : ${THRESHOLD}%."
+    else
+        log "Impossible de lire le pourcentage d'occupation de $MOUNT_POINT."
+    fi
+
     if [[ "$used" =~ ^[0-9]+$ ]] && (( used >= THRESHOLD )); then
         free_bytes="$(vgs --noheadings --units b --nosuffix -o vg_free "$VG" 2>/dev/null |
             awk 'NF {print int($1); exit}' || true)"
