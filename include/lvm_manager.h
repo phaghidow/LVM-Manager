@@ -7,7 +7,8 @@
 #define LM_DEFAULT_HISTORY_FILE "logs/history.csv"
 #define LM_HARD_MAX_FILES 100U
 #define LM_MIN_FILE_MB 10U
-#define LM_MAX_FILE_MB 100U
+#define LM_MAX_FILE_MB 128U
+#define LM_DEFAULT_MIN_FREE_MB 1024U
 #define LM_DEFAULT_CREATE_RATE 18.0
 #define LM_DEFAULT_DELETE_RATE 1.0
 typedef struct {
@@ -25,6 +26,7 @@ const char *config_history_file(void);
 unsigned int config_max_files(void);
 unsigned int config_file_min_mb(void);
 unsigned int config_file_max_mb(void);
+unsigned int config_min_free_mb(void);
 double config_initial_create_rate(void);
 double config_initial_delete_rate(void);
 unsigned int poisson_delay_milliseconds(double lambda_per_minute, unsigned int *seed);
