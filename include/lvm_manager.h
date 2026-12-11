@@ -9,7 +9,7 @@
 #define LM_HARD_MAX_FILES 100U
 #define LM_MIN_FILE_MB 10U
 #define LM_MAX_FILE_MB 100U
-#define LM_DEFAULT_CREATE_RATE 2.0
+#define LM_DEFAULT_CREATE_RATE 120.0
 #define LM_DEFAULT_DELETE_RATE 1.0
 
 typedef struct {
