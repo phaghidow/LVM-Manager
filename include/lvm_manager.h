@@ -2,8 +2,8 @@
 #define LVM_MANAGER_H
 #include <pthread.h>
 #include <stddef.h>
-#define LM_MOUNT_COUNT 3U
-#define LM_DEFAULT_MOUNT_POINTS "/mnt/lv1:/mnt/lv2:/mnt/lv3"
+#define LM_MOUNT_COUNT 1U
+#define LM_DEFAULT_MOUNT_POINTS "/mnt/lvm-manager"
 #define LM_DEFAULT_HISTORY_FILE "logs/history.csv"
 #define LM_HARD_MAX_FILES 100U
 #define LM_MIN_FILE_MB 10U
