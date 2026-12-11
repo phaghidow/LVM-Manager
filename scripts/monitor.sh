@@ -49,7 +49,7 @@ if [[ -e "$PID_FILE" ]]; then
     fi
     rm -f "$PID_FILE"
 fi
-printf '%s\n' "$" > "$PID_FILE"
+printf '%s\n' "$BASHPID" > "$PID_FILE"
 trap 'rm -f "$PID_FILE"' EXIT
 trap 'exit 0' INT TERM HUP
 
