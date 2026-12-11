@@ -72,14 +72,15 @@ while true; do
     lambda=$(awk -v need="$needed_mb" -v unit="$POISSON_UNIT" 'BEGIN {printf "%.6f", need/unit}')
     n=$(sample_poisson "$lambda")
     (( n < 1 )) && n=1
-    proposed_mb=$((n * POISSON_UNIT))
+    raw_mb=$((n * POISSON_UNIT))
+    proposed_mb=$raw_mb
     if (( free_mb <= 0 )); then
       echo "[ALERT] VG sans espace libre."
     else
       (( proposed_mb > free_mb )) && proposed_mb=$free_mb
-      echo "[POISSON] besoin=${needed_mb} Mio | lambda=${lambda} | N=${n} | ajout=${proposed_mb} Mio"
+      echo "[POISSON] besoin=${needed_mb} Mio | lambda=${lambda} | N=${n} | tire=${n}x${POISSON_UNIT}=${raw_mb} Mio | disponible=${free_mb} Mio | ajoute=${proposed_mb} Mio"
       echo "[EXTEND] Seuil ${PERCENT}% atteint : lvextend -r."
-      if lvextend -r -L +"${proposed_mb}"M "/dev/$VG_NAME/$LV_NAME"; then
+      if lvextend -r -L +"${proposed_mb}"M "/dev/$VG_NAME/$LV_NAME" 9>&-; then
         printf '%s | %s/%s | usage=%s%% | besoin=%sM | lambda=%s | N=%s | extension=%sM | cible=%s%%\n' \
           "$(date '+%F %T')" "$VG_NAME" "$LV_NAME" "$PERCENT" "$needed_mb" "$lambda" "$n" "$proposed_mb" "$TARGET_USAGE" >> "$HISTORY"
       else
