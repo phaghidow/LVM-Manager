@@ -38,6 +38,21 @@ if (( EUID != 0 )); then
     exit 1
 fi
 
+# PID file : permet au lanceur global d'arrêter proprement le moniteur.
+PID_FILE="${LM_MONITOR_PID_FILE:-/tmp/lvm-manager-monitor.pid}"
+umask 077
+if [[ -e "$PID_FILE" ]]; then
+    old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
+        echo "Un moniteur semble déjà actif (PID $old_pid)." >&2
+        exit 1
+    fi
+    rm -f "$PID_FILE"
+fi
+printf '%s\\n' "$" > "$PID_FILE"
+trap 'rm -f "$PID_FILE"' EXIT
+trap 'exit 0' INT TERM HUP
+
 STEP_BYTES=$((STEP * GIB_BYTES))
 MAX_BYTES=$((MAX_GB * GIB_BYTES))
 
