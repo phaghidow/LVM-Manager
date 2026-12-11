@@ -91,15 +91,24 @@ grow() {
     if (( free >= STEP )); then
         if [[ "$ALLOW" == YES ]]; then
             log "[ACTION] $key atteint ${use[$mnt]}% : extension +$STEP MiB."
-            lvextend -r -L "+${STEP}M" "/dev/$vg/$lv"
-            log "[OK] $key agrandi : $(lvs --noheadings --units m --nosuffix -o lv_size "$vg/$lv" | awk '{print int($1)}') MiB."
+            if lvextend -r -L "+${STEP}M" "/dev/$vg/$lv"; then
+                read_state
+                log "[OK] Extension de $key terminée."
+            else
+                log "[ECHEC] lvextend a échoué pour $key ; surveillance poursuivie."
+            fi
         else
             log "[SIMULATION] lvextend -r -L +${STEP}M /dev/$vg/$lv"
         fi
     elif (( free > 0 )); then
         if [[ "$ALLOW" == YES ]]; then
             log "[ACTION] $key : reliquat VG de $free MiB, allocation du disponible."
-            lvextend -r -l +100%FREE "/dev/$vg/$lv"
+            if lvextend -r -l +100%FREE "/dev/$vg/$lv"; then
+                read_state
+                log "[OK] Allocation du reliquat terminée pour $key."
+            else
+                log "[ECHEC] Allocation du reliquat impossible pour $key ; surveillance poursuivie."
+            fi
         else
             log "[SIMULATION] lvextend -r -l +100%FREE /dev/$vg/$lv ($free MiB)."
         fi
