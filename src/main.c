@@ -65,7 +65,7 @@ int main(void)
     memset(&manager, 0, sizeof manager);
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (config_prepare_directories() != 0 || config_load_mount_points(&manager) != 0) {
-        fprintf(stderr, "[FATAL] Configuration invalide. LM_MOUNT_POINTS doit contenir exactement trois chemins séparés par ':' .\n");
+        fprintf(stderr, "[FATAL] Configuration invalide. LM_MOUNT_POINTS doit contenir un seul chemin de montage.\n");
         return 1;
     }
     if (snprintf(manager.history_file, sizeof manager.history_file, "%s",
@@ -99,7 +99,7 @@ int main(void)
     error = pthread_sigmask(SIG_BLOCK, &signals, NULL);
     if (error) { pthread_cond_destroy(&manager.condition); pthread_mutex_destroy(&manager.mutex); return 1; }
 
-    puts("========== LVM MANAGER / GENERATEUR MULTI-VOLUMES ==========");
+    puts("========== LVM MANAGER / GENERATEUR MONO-VOLUME ==========");
     for (i = 0; i < manager.mount_count; ++i)
         printf("[CONFIG] Volume %zu : %s\n", i + 1, manager.mount_points[i]);
     printf("[CONFIG] Fichiers actifs : %zu/%u | tailles : %u-%u Mio\n",
