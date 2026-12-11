@@ -38,10 +38,10 @@ Le seuil par défaut est 90 %. L'extension se fait par pas de 1 Gio et le plafon
 | LM_CREATE_RATE | 120 | Taux moyen de création (fichiers/minute) |
 | LM_DELETE_RATE | 1 | Taux moyen de suppression (fichiers/minute) |
 | LM_MAX_FILES | 100 | Nombre maximal de fichiers |
-| LM_FILE_MIN_MB | 95 | Taille minimale (Mio) |
+| LM_FILE_MIN_MB | 99 | Taille minimale (Mio) |
 | LM_FILE_MAX_MB | 100 | Taille maximale (Mio) |
 
-Les délais entre opérations suivent une loi exponentielle associée au processus de Poisson. Les taux configurent une moyenne, pas une cadence fixe. Avec 120 créations/minute, 1 suppression/minute et des fichiers de 95 à 100 Mio, le seuil de 90 % est visé aux alentours de 50 à 60 secondes sur un LV initial de 10 Gio. Ce délai est indicatif : il dépend des tirages de Poisson, de l'espace déjà utilisé et des performances du disque.
+Les délais entre opérations suivent une loi exponentielle associée au processus de Poisson. Les taux configurent une moyenne, pas une cadence fixe. Avec 120 créations/minute, 1 suppression/minute et des fichiers de 99 à 100 Mio, le seuil de 90 % est visé en environ une minute sur le LV de laboratoire actuellement étendu à 11 Gio. Ce délai est indicatif : il dépend des tirages de Poisson, de l'espace déjà utilisé et des performances du disque.
 
 Exemple pour ralentir la génération et augmenter les suppressions :
 
