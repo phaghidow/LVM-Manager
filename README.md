@@ -56,7 +56,7 @@ Vérification : `lsblk`, `sudo vgs`, `sudo lvs`, `df -h /mnt/lv?`.
 ### 2. Compiler le générateur de charge
 
 ```bash
-gcc -Wall -o lvm lvm.c
+gcc -Wall -Wextra -O2 -pthread -o lvm lvm.c -lm
 ```
 
 ### 3. Lancer (deux terminaux)
@@ -73,7 +73,7 @@ Terminal B, la charge :
 ./lvm 50 /mnt/lv1 /mnt/lv2 /mnt/lv3
 ```
 
-Arguments de `lvm` : `<taille_max_en_Mo> <dossier1> [dossier2 ...]`.
+Le générateur actuel prend un seul point de montage : `./lvm /mnt/lvm-manager`. Les tailles sont configurées avec `MIN_MB` et `MAX_MB` (10 à 100 Mio par défaut), et le plafond avec `MAX_FILES` (100 par défaut).
 Arrêt : `Ctrl+C` dans chaque terminal.
 
 ### 4. Détruire le labo
@@ -91,7 +91,7 @@ périphériques loop disparaissent : refaire `wipe` puis `create`.
 Les réglages se passent par variables d'environnement, sans modifier le script :
 
 ```bash
-sudo THRESHOLD=90 STEP=128 ROOM=100 INTERVAL=5 ./monitor.sh
+sudo THRESHOLD=90 TARGET_USAGE=80 POISSON_UNIT=16 INTERVAL=2 ./monitor.sh
 ```
 
 | Variable | Défaut | Signification |
@@ -112,14 +112,14 @@ La liste des volumes surveillés est le tableau `TARGETS` en haut du script
 commandes (`df`, `lvs`, `vgs`), puis chaque volume est examiné une fois :
 le coût d'un cycle est en O(N) pour N volumes.
 
-Quand un volume atteint `THRESHOLD` :
+Quand le LV atteint `THRESHOLD`, le moniteur calcule la taille nécessaire pour ramener l'occupation vers `TARGET_USAGE`, puis tire une quantité selon une loi de Poisson :
 
 ```
 un AUTRE volume a au moins ROOM Mo libres ?
  ├─ oui ──► aucune extension (message affiché une fois) : éviter le gaspillage
  └─ non
      le VG a au moins STEP Mo libres ?
-      ├─ oui ──► lvextend -L +STEP -r
+      ├─ oui ──► lvextend -L +N*POISSON_UNIT
       └─ non
           le VG a encore de l'espace ?
            ├─ oui ──► lvextend -l +100%FREE -r  (tout le reste)
@@ -149,7 +149,7 @@ Une boucle de surveillance consomme surtout par ce qu'elle fait **pour rien** :
 - l'heure est obtenue avec `printf '%(%T)T'` (intégré à Bash, sans processus) ;
 - une extension n'est lancée que si aucun autre volume n'a de place ;
 - les messages d'alerte ne sont pas répétés ;
-- `lvm` écrit par gros blocs plutôt qu'octet par octet.
+- `lvm` utilise deux threads POSIX (création et suppression) et des temps inter-arrivées exponentiels associés à des processus de Poisson.
 
 ### Mesures (VM RHEL 10.3, 4 vCPU, `pidstat`, moyenne sur 30 s)
 
@@ -181,3 +181,20 @@ par moins d'énergie consommée.
 - Le pourcentage affiché par `df` exclut les blocs réservés à root (5 % en
   ext4) : un volume peut donc paraître à 100 % avant d'être réellement plein.
 - Testé avec ext4 uniquement.
+
+
+## Threads et loi de Poisson (branche final)
+
+Le générateur possède deux threads indépendants :
+- **CREATE** : réserve un emplacement puis crée un fichier de 10 à 100 Mio.
+- **DELETE** : choisit un fichier actif et le supprime.
+- Un mutex et une variable de condition protègent le registre partagé ; le maximum est de 100 fichiers simultanés.
+- Les événements sont enregistrés dans `logs/history.log`.
+
+Le moniteur applique Poisson à la **taille** de l'extension. À 90 % (seuil par défaut), il estime d'abord la quantité nécessaire pour viser 80 % :
+
+`besoin = ceil(utilisé / 0,80) - taille_LV`
+
+Puis il pose `lambda = besoin_Mio / POISSON_UNIT` et tire `N ~ Poisson(lambda)`. La taille proposée est `N × POISSON_UNIT`, bornée par l'espace libre du VG. Le tirage nul est ramené à une unité minimale. Les extensions sont consignées dans `logs/extension_history.log`.
+
+**Important :** `lvextend` agrandit ici uniquement le volume logique. Sans `xfs_growfs` (ou l'outil adapté au système de fichiers), XFS ne voit pas la capacité ajoutée et le générateur ne peut pas exploiter cet espace supplémentaire. C'est volontaire dans le mode LV-only demandé.
