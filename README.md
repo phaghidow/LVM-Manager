@@ -68,10 +68,10 @@ LM_MOUNT_POINT=/mnt/lvm-manager ./build/lvm-manager
 Dans un autre terminal, le moniteur démarre en simulation :
 
 \`\`\`bash
-LM_MOUNT_POINT=/mnt/lvm-manager ./scripts/monitor.sh
+sudo env LM_MOUNT_POINT=/mnt/lvm-manager ./scripts/monitor.sh
 \`\`\`
 
-Le moniteur ne modifie pas le stockage par défaut. En mode actif, il exige l'opt-in explicite \`ALLOW_LV_EXTEND=YES\`, les privilèges administrateur et vérifie que le point de montage correspond exactement au LV indiqué. Ne l'utiliser que sur des volumes de TP dédiés, après avoir vérifié les noms VG/LV et les données présentes.
+Le moniteur doit être lancé avec sudo pour lire les métadonnées LVM. Il ne modifie pas le stockage par défaut. Les tailles sont comparées en octets et le script ne propose que des pas complets compatibles avec l'espace libre du VG et le plafond LV. En mode actif, il exige l'opt-in explicite \`ALLOW_LV_EXTEND=YES\`, les privilèges administrateur et vérifie que le point de montage correspond exactement au LV indiqué. Ne l'utiliser que sur des volumes de TP dédiés, après avoir vérifié les noms VG/LV et les données présentes.
 
 ## Variables
 
