@@ -4,109 +4,59 @@ Gestionnaire LVM automatique en C/POSIX threads et Bash : génération concurren
 
 ## Architecture
 
-- `src/main.c` : initialisation, synchronisation et arrêt propre.
-- `src/workers.c` : threads Creator et Deleter.
-- `src/core.c` : configuration, délais de Poisson et historique CSV.
-- `include/lvm_manager.h` : interface commune.
-- `scripts/monitor.sh` : surveillance et décision d'extension LVM.
-- `scripts/run-demo.sh` : lanceur global (compilation, moniteur et programme C).
+- src/main.c : initialisation, synchronisation, configuration affichée et arrêt propre des threads.
+- src/workers.c : threads Creator et Deleter, allocation des fichiers et journalisation.
+- src/core.c : configuration, délais exponentiels du processus de Poisson et historique CSV.
+- scripts/monitor.sh : mesure de l'occupation, vérification du VG/LV et extension LVM.
+- scripts/run-demo.sh : compilation et lancement dans deux terminaux.
 
-Le projet conserve deux threads POSIX, des fichiers de 10 à 100 Mio, un maximum absolu de 100 fichiers et un historique des opérations dans `logs/history.csv`.
+Le projet conserve deux threads POSIX, des fichiers de 10 à 100 Mio configurables dans cette plage, un maximum absolu de 100 fichiers et un historique dans logs/history.csv.
 
-## Laboratoire utilisé
+## Laboratoire
 
-Le laboratoire de TP est configuré sur un disque virtuel dédié de 20 Gio :
+Le disque dédié /dev/nvme0n2 alimente le VG vg_lvm_manager, qui contient le LV lv_data (10 Gio initialement), formaté en XFS et monté sur /mnt/lvm-manager.
+Le lanceur compare le périphérique réellement monté au LV attendu et vérifie les métadonnées avec sudo lvs et sudo vgs. Il ne cible jamais le VG système rhel.
 
-```text
-/dev/nvme0n2
-    └── PV
-        └── VG : vg_lvm_manager
-            └── LV : lv_data (10 Gio au départ)
-                └── XFS : /mnt/lvm-manager
-```
+## Démonstration dans deux terminaux
 
-Le script vérifie que `/mnt/lvm-manager` est réellement monté depuis `/dev/vg_lvm_manager/lv_data` avant d'autoriser l'extension. Il ne cible jamais le VG système `rhel` ni le disque système `/dev/nvme0n1`.
+Depuis la racine du dépôt, lancer :
 
-## Prérequis
+    bash scripts/run-demo.sh
 
-Sur RHEL :
+Le terminal initial affiche les paramètres et les opérations des threads C. Un deuxième terminal affiche le moniteur Bash : occupation XFS, taille du LV, espace libre du VG, seuil atteint et résultat de lvextend -r.
 
-```bash
-sudo dnf install -y gcc make lvm2 util-linux
-```
+Le seuil par défaut est 90 %. L'extension se fait par pas de 1 Gio et le plafond par défaut est de 20 Gio. Ctrl+C dans le terminal C arrête également le moniteur. Les fichiers restants et l'historique sont conservés.
 
-Le laboratoire LVM doit déjà être préparé et monté. Le détail de préparation figure dans [le guide du laboratoire](docs/GUIDE_LABORATOIRE_LVM.md).
-
-## Démonstration automatique — un seul lancement
-
-Depuis la racine du dépôt :
-
-```bash
-chmod +x scripts/run-demo.sh
-./scripts/run-demo.sh
-```
-
-Le lanceur :
-1. vérifie le point de montage, le VG et le LV attendus ;
-2. compile automatiquement le programme avec `make` ;
-3. demande l'autorisation administrateur une seule fois ;
-4. démarre le moniteur Bash en mode actif ;
-5. ouvre un deuxième terminal qui affiche les mesures et les décisions du moniteur ;
-6. lance le programme C dans le terminal initial.
-
-Le programme C affiche les créations et suppressions. Le deuxième terminal affiche le pourcentage d'occupation et déclenche `lvextend -r` lorsque le seuil est atteint et que l'espace disponible le permet. À l'arrêt du programme avec Ctrl+C, le lanceur arrête aussi le moniteur.
-
-### Paramètres de démonstration
-
-Le lanceur utilise par défaut un seuil de démonstration de 40 % afin de rendre l'extension observable sur le LV initial de 10 Gio. Le seuil normal de `monitor.sh` reste 90 %.
+## Paramètres de démonstration
 
 | Variable | Défaut | Rôle |
 |---|---:|---|
-| `LM_DEMO_THRESHOLD` | 40 | Seuil de la démonstration |
-| `LM_EXTENSION_GB` | 1 | Pas d'extension |
-| `LM_MAX_LV_GB` | 20 | Plafond du LV |
-| `LM_MONITOR_INTERVAL` | 3 | Intervalle de surveillance en secondes |
-| `LM_CREATE_RATE` | 12 | Taux initial de création par minute |
-| `LM_DELETE_RATE` | 0.5 | Taux initial de suppression par minute |
-| `LM_MAX_FILES` | 100 | Maximum de fichiers (plafond absolu) |
+| LM_DEMO_THRESHOLD | 90 | Seuil d'extension (%) |
+| LM_EXTENSION_GB | 1 | Pas d'extension (Gio) |
+| LM_MAX_LV_GB | 20 | Plafond LV (Gio) |
+| LM_MONITOR_INTERVAL | 2 | Fréquence de mesure (secondes) |
+| LM_CREATE_RATE | 110 | Taux moyen de création (fichiers/minute) |
+| LM_DELETE_RATE | 0.1 | Taux moyen de suppression (fichiers/minute) |
+| LM_MAX_FILES | 100 | Nombre maximal de fichiers |
+| LM_FILE_MIN_MB | 90 | Taille minimale (Mio) |
+| LM_FILE_MAX_MB | 100 | Taille maximale (Mio) |
 
-Exemple pour revenir au seuil normal :
+Les délais entre opérations suivent une loi exponentielle associée au processus de Poisson. Les taux configurent une moyenne, pas une cadence fixe. Les valeurs par défaut visent environ une minute sur le LV initial de 10 Gio, mais la durée dépend des tirages aléatoires et des performances du disque.
 
-```bash
-LM_DEMO_THRESHOLD=90 ./scripts/run-demo.sh
-```
+Exemple pour ralentir la génération et augmenter les suppressions :
 
-Le mode actif est réservé au laboratoire dédié décrit ci-dessus. Ne lance pas ce script sur un autre montage ou un autre VG/LV.
+    LM_CREATE_RATE=60 LM_DELETE_RATE=2 LM_FILE_MIN_MB=50 LM_FILE_MAX_MB=80 bash scripts/run-demo.sh
 
-## Mode simulation manuel
+## Mode simulation
 
-Pour observer les décisions sans modifier le stockage, le moniteur peut toujours être lancé séparément en mode simulation (valeur par défaut) :
+Le moniteur lancé manuellement reste en simulation par défaut. Sans ALLOW_LV_EXTEND=YES, il affiche la décision sans modifier le stockage.
 
-```bash
-sudo env LM_MOUNT_POINT=/mnt/lvm-manager \
-  LM_VG_NAME=vg_lvm_manager \
-  LM_LV_NAME=lv_data \
-  LM_THRESHOLD_PERCENT=1 \
-  LM_MONITOR_INTERVAL=3 \
-  ./scripts/monitor.sh
-```
+## Vérification
 
-Sans `ALLOW_LV_EXTEND=YES`, aucune extension réelle n'est effectuée.
+    ls -lh /mnt/lvm-manager
+    tail -n 10 logs/history.csv
+    df -hT /mnt/lvm-manager
+    sudo lvs
+    sudo vgs
 
-## Historique et vérification
-
-```bash
-ls -lh /mnt/lvm-manager
-tail -n 10 logs/history.csv
-df -hT /mnt/lvm-manager
-sudo lvs
-sudo vgs
-```
-
-Le CSV contient : `timestamp,operation,filename,size_mb`.
-
-## Arrêt et nettoyage
-
-Arrêter la démonstration avec Ctrl+C dans le terminal du programme C. Le lanceur arrête le moniteur automatiquement. Les fichiers de test restants sont conservés sur le volume.
-
-Le nettoyage LVM est décrit dans le guide. Il supprime les données du laboratoire : vérifier impérativement les noms du VG, du LV et du disque avant toute opération de suppression.
+Le CSV contient timestamp,operation,filename,size_mb.
