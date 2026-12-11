@@ -1,4 +1,5 @@
 #include "lvm_manager.h"
+#include <fcntl.h>
 
 #include <dirent.h>
 #include <errno.h>
