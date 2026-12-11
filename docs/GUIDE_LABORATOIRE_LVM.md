@@ -1,188 +1,119 @@
 # Guide pratique — Laboratoire LVM Manager
 
-## 1. Architecture du laboratoire
+## 1. Objectif et architecture cible
 
-Le disque dédié /dev/nvme0n2 (20 Gio) est initialisé comme PV. Il alimente le VG vg_lvm_manager, qui contient le LV lv_data (10 Gio à la création, étendu à 11 Gio lors du premier test). Le LV est formaté en XFS et monté sur /mnt/lvm-manager.
+Le laboratoire évolue vers une architecture à **deux disques virtuels**, réunis dans un même Volume Group, puis répartis en **trois Logical Volumes** formatés en ext4.
 
-**Sécurité :** ne jamais utiliser le disque système /dev/nvme0n1 ni modifier le VG système rhel. Toutes les commandes d'extension doivent viser exclusivement vg_lvm_manager/lv_data.
+```text
+Disque virtuel 1 (PV1)       Disque virtuel 2 (PV2)
+          \                     /
+           +--- VG vg_lvm_manager ---+
+                      |
+             +--------+--------+
+             |        |        |
+           lv_data1 lv_data2 lv_data3
+             ext4     ext4     ext4
+```
 
-## 2. Vérifications préalables
+Les trois LV utilisent une réserve commune d'extents dans le VG. LVM ne « découpe » pas physiquement un disque en trois disques indépendants : les LV sont des volumes logiques construits à partir de l'espace disponible dans le VG.
 
-Depuis le dépôt :
+Lorsqu'un LV a besoin d'espace, la première option est d'utiliser les extents libres du VG. Si le VG est entièrement alloué, il est possible de réduire un LV donneur pour libérer des extents, puis d'agrandir le LV bénéficiaire. Cela exige une réduction sûre du système de fichiers ext4.
 
-    cd ~/LVM-Manager
-    git branch --show-current
-    findmnt /mnt/lvm-manager
-    df -hT /mnt/lvm-manager
-    sudo pvs
-    sudo vgs
-    sudo lvs
+## 2. État actuel du dépôt — à lire avant toute commande
 
-La branche attendue est feature/lvm-manager-v1. Le montage attendu est le LV vg_lvm_manager/lv_data sur /mnt/lvm-manager.
+La branche `feature/lvm-manager-v1` contient encore le prototype historique à **un seul LV** :
 
-Si le dépôt n'est pas à jour :
+- VG : `vg_lvm_manager`
+- LV : `lv_data`
+- Montage : `/mnt/lvm-manager`
+- Ancien système de fichiers : XFS
+- Disque de laboratoire historique : `/dev/nvme0n2`
 
-    git pull origin feature/lvm-manager-v1
-    make clean
-    make
+Les scripts `scripts/monitor.sh` et `scripts/run-demo.sh` ciblent encore cette configuration à un seul LV. Ils ne configurent pas les deux PV et les trois LV. Le générateur C écrit également dans un seul point de montage. La présente mise à jour documente l'architecture cible ; elle ne signifie pas que la migration du stockage ou le gestionnaire multi-LV est déjà exécuté.
 
-Ne poursuivre que si findmnt et lvs confirment le bon volume de laboratoire.
+**Ne lancez pas les anciennes commandes de préparation ou de nettoyage sur le nouveau montage multi-disque.** Ne supprimez pas le VG existant sans avoir sauvegardé et vérifié les données.
 
-## 3. Préparation LVM (uniquement si le laboratoire n'existe pas)
+## 3. Identifier les disques de laboratoire
 
-Ces commandes sont destructives si elles sont répétées sur un volume déjà utilisé. Ne pas les relancer pour une démonstration ordinaire.
+Après avoir ajouté le deuxième disque virtuel dans l'hyperviseur et démarré RHEL :
 
-    sudo pvcreate /dev/nvme0n2
-    sudo vgcreate vg_lvm_manager /dev/nvme0n2
-    sudo lvcreate -L 10G -n lv_data vg_lvm_manager
-    sudo mkfs.xfs /dev/vg_lvm_manager/lv_data
-    sudo mkdir -p /mnt/lvm-manager
-    sudo mount /dev/vg_lvm_manager/lv_data /mnt/lvm-manager
-    sudo chown rheluser:rheluser /mnt/lvm-manager
+```bash
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
+sudo pvs
+sudo vgs
+sudo lvs -a -o +devices
+```
 
-## 4. Test C limité
+Repérez les deux disques supplémentaires par leur taille et leur modèle. Les noms Linux peuvent différer selon le contrôleur virtuel : ne supposez pas que le deuxième disque s'appelle `/dev/sda`, `/dev/sdb` ou `/dev/nvme0n3`.
 
-Depuis ~/LVM-Manager :
+**Règle absolue :** ne jamais initialiser, formater, démonter ou supprimer le disque système `/dev/nvme0n1), ses partitions, ni le VG système `rhel`. Ne poursuivez pas tant que les deux disques dédiés ne sont pas identifiés sans ambiguïté.
 
-    make clean
-    make
-    LM_MOUNT_POINT=/mnt/lvm-manager LM_MAX_FILES=3 LM_CREATE_RATE=10 LM_DELETE_RATE=2 ./build/lvm-manager
+## 4. Modèle de stockage prévu
 
-Le test crée des fichiers de 10 à 100 Mio. Arrêter avec Ctrl+C. Les fichiers restants sont conservés.
+Une fois les disques de laboratoire identifiés et validés, le modèle logique sera :
 
-## 5. Démonstration RHEL en deux terminaux (procédure recommandée)
+1. Un PV sur chacun des deux disques dédiés.
+2. Un VG nommé `vg_lvm_manager` regroupant ces deux PV.
+3. Trois LV nommés `lv_data1`, `lv_data2` et `lv_data3`.
+4. Un système de fichiers ext4 sur chaque LV.
+5. Un point de montage distinct pour chacun, par exemple `/mnt/lvm-manager/data1`, `/mnt/lvm-manager/data2` et `/mnt/lvm-manager/data3`.
 
-Sur une installation RHEL sans terminal graphique, lancer manuellement les deux programmes dans deux fenêtres/onglets de terminal. Ne pas utiliser scripts/run-demo.sh dans cet environnement : ce lanceur tente d'ouvrir un émulateur graphique (GNOME Terminal, Konsole ou xterm).
+Les tailles initiales des LV doivent être décidées en fonction des tailles réelles des deux disques et de la réserve que l'on souhaite garder libre dans le VG. Aucune taille ni aucun nom de périphérique ne doit être deviné. Les commandes de création seront établies après validation de la sortie de `lsblk`, `pvs` et `vgs).
 
-### 5.1 Préparer le laboratoire — une seule fois par session
+## 5. Principe de redimensionnement
 
-Dans un terminal :
+### 5.1 Agrandir depuis l'espace libre du VG
 
-    cd ~/LVM-Manager
-    git branch --show-current
-    findmnt /mnt/lvm-manager
-    df -hT /mnt/lvm-manager
-    sudo lvs -o vg_name,lv_name,lv_size
-    sudo vgs vg_lvm_manager
-    make
+C'est la méthode à privilégier : si `vgs` indique des extents libres, LVM peut les attribuer au LV bénéficiaire. Le système de fichiers ext4 doit ensuite être agrandi pour exploiter la nouvelle capacité.
 
-Vérifier impérativement que le LV affiché est vg_lvm_manager/lv_data et qu'il est monté sur /mnt/lvm-manager. La branche doit être feature/lvm-manager-v1.
+### 5.2 Réduire un LV donneur ext4
 
-### 5.2 Terminal 1 — démarrer le moniteur Bash
+La réduction d'ext4 est une opération hors ligne. Le principe obligatoire est :
 
-Ouvrir le premier terminal et exécuter :
+1. Arrêter les applications qui utilisent le volume.
+2. Vérifier que les données peuvent tenir dans la nouvelle taille et effectuer une sauvegarde.
+3. Démonter le système de fichiers.
+4. Exécuter une vérification du système de fichiers.
+5. Réduire ext4 avec `resize2fs` à une taille sûre.
+6. Réduire le LV avec `lvreduce`, sans jamais descendre sous la taille du système de fichiers.
+7. Vérifier le résultat, puis remonter le volume.
+8. Affecter les extents libérés au LV bénéficiaire et agrandir son système de fichiers.
 
-    cd ~/LVM-Manager
-    mkdir -p logs
-    sudo -v
-    sudo env \
-    LM_MOUNT_POINT=/mnt/lvm-manager \
-    LM_VG_NAME=vg_lvm_manager \
-    LM_LV_NAME=lv_data \
-    LM_THRESHOLD_PERCENT=90 \
-    LM_EXTENSION_GB=1 \
-    LM_MAX_LV_GB=20 \
-    LM_MONITOR_INTERVAL=2 \
-    LM_MONITOR_PID_FILE=/tmp/lvm-manager-monitor.pid \
-    ALLOW_LV_EXTEND=YES \
-    bash scripts/monitor.sh 2>&1 | tee -a logs/monitor.log
+**Ne jamais exécuter `lvreduce` avant d'avoir réduit ext4.** Une taille cible incorrecte ou une mauvaise séquence peut entraîner une perte de données. Ne lancez pas de commandes de réduction copiées sans avoir calculé les tailles exactes du système de fichiers et du LV concernés.
 
-Laisser ce terminal ouvert. Le moniteur affiche périodiquement l'occupation, la taille du LV et l'espace libre du VG. Lorsque l'occupation atteint 90 %, il demande une extension de 1 Gio, puis agrandit le système de fichiers XFS en ligne avec lvextend -r. Le plafond configuré est de 20 Gio.
+### 5.3 Limite de fonctionnement en direct
 
-### 5.3 Terminal 2 — démarrer le générateur C
+Le démontage requis par la réduction ext4 implique une interruption d'accès au LV donneur. Le transfert entre LV ne peut donc pas être présenté comme une extension transparente en temps réel. Le futur gestionnaire devra prévoir une procédure contrôlée, avec vérifications, journalisation, sauvegarde et arrêt des opérations qui utilisent le volume donneur.
 
-Ouvrir un deuxième terminal et exécuter :
+## 6. État de la démonstration logicielle
 
-    cd ~/LVM-Manager
-    LM_MOUNT_POINT=/mnt/lvm-manager \
-    LM_MAX_FILES=100 \
-    LM_CREATE_RATE=120 \
-    LM_DELETE_RATE=1 \
-    LM_FILE_MIN_MB=99 \
-    LM_FILE_MAX_MB=100 \
-    ./build/lvm-manager
+Le code actuel conserve :
+- deux threads POSIX : Creator et Deleter ;
+- un maximum de 100 fichiers simultanés ;
+- des fichiers de 10 à 100 Mio ;
+- des délais entre opérations suivant une loi de Poisson ;
+- un historique CSV dans `logs/history.csv`.
 
-Le terminal C affiche les créations [CREATE], les suppressions [DELETE], la taille des fichiers et le nombre de fichiers actifs. Le taux de suppression de 1 fichier/minute permet d'observer occasionnellement une suppression sans freiner fortement le remplissage. Les événements suivent un processus de Poisson : leur fréquence est aléatoire, donc le nombre exact et le moment des suppressions ne sont pas garantis.
+Cependant, le générateur utilise actuellement un seul point de montage et le moniteur Bash surveille le LV historique `lv_data). La gestion des trois points de montage, la sélection d'un LV bénéficiaire/donneur et le redimensionnement ext4 contrôlé restent à implémenter avant de pouvoir tester le scénario multi-LV.
 
-Le générateur est limité à 100 fichiers simultanés. Les fichiers sont créés sur /mnt/lvm-manager et consomment réellement l'espace du LV.
+## 7. Vérifications utiles
 
-### 5.4 Arrêter proprement la démonstration
+```bash
+cd ~/LVM-Manager
+git branch --show-current
+git pull origin feature/lvm-manager-v1
+make clean
+make
 
-1. Dans le terminal 2 (C), appuyer sur Ctrl+C. Le générateur s'arrête et conserve les fichiers restants.
-2. Dans le terminal 1 (moniteur), appuyer sur Ctrl+C.
-3. Vérifier l'état final avec les commandes ci-dessous.
+lsblk -f
+findmnt
+sudo pvs
+sudo vgs
+sudo lvs -a -o +devices
+```
 
-    cd ~/LVM-Manager
-    sudo lvs -o vg_name,lv_name,lv_size
-    sudo vgs vg_lvm_manager
-    df -hT /mnt/lvm-manager
-    ls -lh /mnt/lvm-manager | head
-    tail -n 20 logs/monitor.log
-    tail -n 15 logs/history.csv
+La branche attendue est `feature/lvm-manager-v1`. La compilation vérifie le prototype C existant ; elle ne configure ni ne modifie les volumes LVM.
 
-Résultat attendu après la prochaine extension : LV augmenté d'un Gio (dans l'état actuel, de 11 à 12 Gio), XFS agrandi, et espace libre du VG diminué d'environ un Gio. L'occupation en pourcentage baisse juste après l'extension, puis peut remonter si le générateur continue à créer des fichiers.
+## 8. Nettoyage
 
-### 5.5 Refaire la démonstration
-
-Chaque nouvelle exécution reprend la taille actuelle du LV. Dans l'état actuel, le LV fait 11 Gio : la prochaine extension le fera passer à 12 Gio si le seuil de 90 % est atteint et si le VG dispose d'espace libre.
-
-Pour repartir avec un espace de données peu utilisé, arrêter d'abord les deux programmes, puis supprimer **uniquement les fichiers générés par le projet** :
-
-    find /mnt/lvm-manager -maxdepth 1 -type f -name 'lvm_file_*.dat' -print
-    find /mnt/lvm-manager -maxdepth 1 -type f -name 'lvm_file_*.dat' -delete
-    df -hT /mnt/lvm-manager
-
-La première commande affiche les fichiers ciblés ; vérifier la liste avant d'exécuter la seconde. Ne pas supprimer les autres fichiers. Relancer ensuite les étapes 5.2 et 5.3 dans les deux terminaux.
-
-**Important :** XFS ne peut pas être réduit. Ne pas essayer de ramener le LV à 10 Gio après une extension. Chaque démonstration peut donc consommer un Gio supplémentaire, jusqu'au plafond de 20 Gio. Vérifier l'espace disponible avec sudo vgs vg_lvm_manager avant chaque essai.
-
-### Paramètres réglables
-
-| Variable | Valeur utilisée dans la démo | Description |
-|---|---:|---|
-| LM_THRESHOLD_PERCENT | 90 | Seuil d'extension (%) |
-| LM_EXTENSION_GB | 1 | Pas d'extension (Gio) |
-| LM_MAX_LV_GB | 20 | Plafond du LV (Gio) |
-| LM_MONITOR_INTERVAL | 2 | Intervalle de surveillance (secondes) |
-| LM_CREATE_RATE | 120 | Taux moyen de création par minute |
-| LM_DELETE_RATE | 1 | Taux moyen de suppression par minute |
-| LM_MAX_FILES | 100 | Nombre maximal de fichiers simultanés |
-| LM_FILE_MIN_MB | 99 | Taille minimale des fichiers (Mio) |
-| LM_FILE_MAX_MB | 100 | Taille maximale des fichiers (Mio) |
-
-Les taux sont des moyennes, pas des délais fixes. La durée avant d'atteindre 90 % dépend de l'espace déjà utilisé, des tirages aléatoires et des performances de la machine.
-
-## 6. Historique et contrôle après démonstration
-
-    ls -lh /mnt/lvm-manager
-    tail -n 15 logs/history.csv
-    tail -n 20 logs/monitor.log
-    df -hT /mnt/lvm-manager
-    sudo lvs -o vg_name,lv_name,lv_size
-    sudo vgs -o vg_name,vg_size,vg_free
-
-## 7. Notions à expliquer
-
-- PV (Physical Volume) : support physique initialisé pour LVM.
-- VG (Volume Group) : réserve d'espace issue d'un ou plusieurs PV.
-- LV (Logical Volume) : volume logique créé dans le VG.
-- XFS : système de fichiers créé sur le LV.
-- Threads POSIX : Creator et Deleter fonctionnent indépendamment.
-- Mutex : protège les données partagées et le compteur de fichiers.
-- Processus de Poisson : les délais entre événements suivent une loi exponentielle.
-- Moniteur Bash : mesure l'occupation et déclenche lvextend -r après contrôle du montage.
-- Extension en ligne : LVM agrandit le LV et XFS s'étend sans démonter le système de fichiers.
-
-## 8. Nettoyage complet du laboratoire (destructif — ne pas faire pour une simple répétition)
-
-Arrêter d'abord les deux processus. Vérifier une dernière fois le montage et les noms du VG/LV.
-
-    findmnt /mnt/lvm-manager
-    sudo lvs
-    sudo vgs
-    sudo umount /mnt/lvm-manager
-    sudo lvremove /dev/vg_lvm_manager/lv_data
-    sudo vgremove vg_lvm_manager
-    sudo pvremove /dev/nvme0n2
-
-Ces commandes suppriment les données du laboratoire. Ne jamais viser le VG rhel ni /dev/nvme0n1.
+Aucune procédure de nettoyage multi-disque n'est fournie à ce stade : les noms des deux PV, les trois LV et les points de montage doivent d'abord être confirmés sur la VM. Ne lancez pas `pvremove`, `vgremove`, `lvremove`, `wipefs` ou une suppression de partition sur la base d'un exemple. Ces opérations peuvent détruire les données. Le disque système et le VG système doivent rester intacts.
