@@ -4,36 +4,20 @@ Gestion automatique d'un volume logique LVM sous RHEL 10.3.
 
 ## Architecture
 
-- `lvm.c` : générateur de charge avec **deux threads POSIX**.
-  - Thread CREATE : crée des fichiers de 10 à 100 Mio.
-  - Thread DELETE : supprime des fichiers actifs.
+- `lvm.c` : générateur de charge à deux threads POSIX.
+  - CREATE crée des fichiers; DELETE supprime des fichiers actifs.
   - Mutex + variable de condition pour protéger le registre partagé.
   - Maximum : 100 fichiers simultanés.
-  - Historique : `logs/history.log`.
-- `monitor.sh` : surveille un LV et déclenche son extension à partir de 90 %.
-  - La loi de Poisson calcule la **quantité de stockage ajoutée**.
+  - Les tailles sont configurables par `MIN_MB` et `MAX_MB` (10–100 Mio par défaut, sans limite codée à ces valeurs).
+  - Les intervalles CREATE/DELETE sont configurables.
+  - Aucun calcul de Poisson dans le générateur.
+- `monitor.sh` : surveille le pourcentage réel du système de fichiers.
+  - Déclenchement à 90 %.
+  - Poisson sert uniquement à calculer la quantité à ajouter.
+  - `lvextend -r` agrandit le LV et le système de fichiers en une opération.
   - Historique : `logs/extension_history.log`.
-  - `lvextend` agit uniquement sur le LV, sans option `-r`.
-
-## Prérequis
-
-Sur RHEL :
-
-```bash
-sudo dnf install -y gcc make lvm2 util-linux gawk
-```
-
-Le volume logique doit déjà exister et être monté. Les valeurs par défaut sont :
-
-- VG : `vg_lvm_manager`
-- LV : `lv_data`
-- Montage : `/mnt/lvm-manager`
-
-Elles peuvent être modifiées par variables d'environnement.
 
 ## Compilation
-
-Depuis la racine du dépôt :
 
 ```bash
 gcc -Wall -Wextra -O2 -pthread -o lvm lvm.c -lm
@@ -48,45 +32,43 @@ sudo VG_NAME=vg_lvm_manager LV_NAME=lv_data MOUNT_POINT=/mnt/lvm-manager \
   THRESHOLD=90 TARGET_USAGE=80 POISSON_UNIT=16 INTERVAL=2 bash monitor.sh
 ```
 
-Terminal 2 : générateur (utilisateur normal).
+Terminal 2 : générateur.
 
 ```bash
-MIN_MB=10 MAX_MB=100 MAX_FILES=100 CREATE_RATE=0.15 DELETE_RATE=0.12 \
-  ./lvm /mnt/lvm-manager
+MIN_MB=10 MAX_MB=100 MAX_FILES=100 \
+CREATE_INTERVAL=0.5 DELETE_INTERVAL=4 \
+./lvm /mnt/lvm-manager
 ```
 
-Les taux CREATE_RATE et DELETE_RATE sont des paramètres lambda (événements par seconde) des processus de Poisson qui déterminent les temps entre opérations. Ils sont indépendants du calcul de taille d'extension dans le moniteur.
+Le générateur tente une création toutes les 0,5 s et une suppression toutes les 4 s. Ce déséquilibre favorise une augmentation nette de l'occupation jusqu'au seuil. Si tu veux des fichiers plus grands, change les bornes, par exemple `MIN_MB=80 MAX_MB=250`. Les valeurs doivent rester adaptées à l'espace disponible sur le disque de test.
 
-Arrêt : `Ctrl+C` dans chaque terminal. Le générateur attend les signaux et arrête proprement ses deux threads.
+Le générateur continue pendant que le moniteur exécute `lvextend -r`. Arrêt : `Ctrl+C` dans chaque terminal.
 
 ## Calcul Poisson de l'extension
 
-Au seuil de 90 %, le moniteur mesure l'espace utilisé `U` et la taille actuelle du LV `C`. Il estime l'extension nécessaire pour viser 80 % d'occupation :
+Au seuil de 90 %, le moniteur mesure l'espace utilisé `U` et la capacité actuelle du système de fichiers `C`. Il estime la taille à ajouter pour viser 80 % :
 
 ```
 besoin_Mio = ceil((U / 0.80 - C) / 1 Mio)
 lambda = besoin_Mio / POISSON_UNIT
 N ~ Poisson(lambda)
-extension_proposee_Mio = N * POISSON_UNIT
+ajout_Mio = max(1, N) * POISSON_UNIT
 ```
 
-Par défaut, `POISSON_UNIT=16` Mio. Le tirage est borné par l'espace libre du VG. Si le tirage donne zéro, le moniteur propose une unité minimale. Si l'extension tirée est insuffisante pour repasser sous 90 %, le cycle suivant recalcule le besoin et effectue un nouveau tirage.
-
-Exemple : pour un besoin estimé de 64 Mio avec une unité de 16 Mio, lambda vaut 4. La quantité ajoutée est un multiple aléatoire de 16 Mio, dont l'espérance vaut 64 Mio avant plafonnement par l'espace libre.
+L'ajout est plafonné à l'espace libre du VG. Si le tirage est insuffisant pour repasser sous 90 %, le moniteur recalcule le besoin au cycle suivant. La loi de Poisson ne contrôle jamais les temps de création ou de suppression.
 
 ## Paramètres
 
 | Variable | Défaut | Rôle |
 |---|---:|---|
-| `THRESHOLD` | 90 | Seuil qui déclenche l'extension |
-| `TARGET_USAGE` | 80 | Occupation visée pour calculer le besoin |
-| `POISSON_UNIT` | 16 Mio | Unité de quantification de l'extension |
-| `INTERVAL` | 2 s | Fréquence de mesure |
-| `MIN_MB` | 10 | Taille minimale d'un fichier |
-| `MAX_MB` | 100 | Taille maximale d'un fichier |
-| `MAX_FILES` | 100 | Nombre maximal de fichiers simultanés |
-| `CREATE_RATE` | 0.15/s | Taux du processus de création |
-| `DELETE_RATE` | 0.12/s | Taux du processus de suppression |
+| `THRESHOLD` | 90 | Seuil de déclenchement |
+| `TARGET_USAGE` | 80 | Occupation visée après extension |
+| `POISSON_UNIT` | 16 Mio | Unité du tirage d'extension |
+| `INTERVAL` | 2 s | Fréquence du moniteur |
+| `MIN_MB` / `MAX_MB` | 10 / 100 | Bornes configurables de taille |
+| `MAX_FILES` | 100 | Nombre maximal de fichiers actifs |
+| `CREATE_INTERVAL` | 0.5 s | Délai entre créations |
+| `DELETE_INTERVAL` | 4 s | Délai entre suppressions |
 
 ## Vérifications
 
@@ -98,10 +80,5 @@ tail -f logs/history.log
 sudo tail -f logs/extension_history.log
 ```
 
-## Attention — extension LV uniquement
+Le moniteur calcule le pourcentage à partir de la capacité du système de fichiers, et non de l'ancienne capacité du LV. Les appels `lvs` et `vgs` ferment le descripteur du verrou (FD 9), ce qui évite les avertissements `File descriptor 9 leaked`.
 
-Ce mode exécute `lvextend` **sans** `-r` et ne lance pas `xfs_growfs`. Le LV devient plus grand, mais le système de fichiers XFS conserve sa taille précédente. L'espace ajouté n'est donc pas encore disponible pour les fichiers tant que le système de fichiers n'est pas agrandi séparément. C'est le comportement LV-only retenu pour cette simulation.
-
-## Script de préparation
-
-`setup.sh` est encore l'ancien laboratoire multi-LV à base de deux disques loop et de volumes ext4. Il n'est pas aligné sur les valeurs par défaut mono-LV de cette branche. Ne lance pas `setup.sh create` sur le laboratoire existant : le VG/LV de test est déjà préparé séparément.
