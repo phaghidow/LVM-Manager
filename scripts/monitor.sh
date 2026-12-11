@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MOUNT_POINT="\${LM_MOUNT_POINT:-/mnt/lvm-manager}"
-VG="\${LM_VG_NAME:-vg_lvm_manager}"
-LV="\${LM_LV_NAME:-lv_data}"
-THRESHOLD="\${LM_THRESHOLD_PERCENT:-90}"
-STEP="\${LM_EXTENSION_GB:-1}"
-MAX_GB="\${LM_MAX_LV_GB:-20}"
-INTERVAL="\${LM_MONITOR_INTERVAL:-5}"
-ALLOW="\${ALLOW_LV_EXTEND:-NO}"
+MOUNT_POINT="${LM_MOUNT_POINT:-/mnt/lvm-manager}"
+VG="${LM_VG_NAME:-vg_lvm_manager}"
+LV="${LM_LV_NAME:-lv_data}"
+THRESHOLD="${LM_THRESHOLD_PERCENT:-90}"
+STEP="${LM_EXTENSION_GB:-1}"
+MAX_GB="${LM_MAX_LV_GB:-20}"
+INTERVAL="${LM_MONITOR_INTERVAL:-5}"
+ALLOW="${ALLOW_LV_EXTEND:-NO}"
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 
@@ -77,11 +77,11 @@ while true; do
 
             if (( addition > 0 )); then
                 if [[ "$ALLOW" == "YES" ]]; then
-                    log "Demande d'extension de +\${addition}G pour $VG/$LV."
-                    lvextend -r -L "+\${addition}G" "$VG/$LV"
+                    log "Demande d'extension de +${addition}G pour $VG/$LV."
+                    lvextend -r -L "+${addition}G" "$VG/$LV"
                     df -h "$MOUNT_POINT"
                 else
-                    log "Simulation : lvextend -r -L +\${addition}G $VG/$LV"
+                    log "Simulation : lvextend -r -L +${addition}G $VG/$LV"
                 fi
             else
                 log "Aucune extension possible (plafond LV ou espace VG)."
