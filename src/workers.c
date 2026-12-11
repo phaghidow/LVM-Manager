@@ -1,6 +1,7 @@
 #include "lvm_manager.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -82,10 +83,7 @@ void *creator_thread(void *argument)
             continue;
         }
 
-        /*
-         * Publication et compteur sont protégés ensemble : le Deleter ne peut
-         * pas supprimer le fichier entre le rename() et l'incrémentation.
-         */
+        /* Publication et compteur protégés ensemble contre le thread Deleter. */
         pthread_mutex_lock(&manager->mutex);
         if (manager->stopping ||
             manager->active_files >= config_max_files()) {
