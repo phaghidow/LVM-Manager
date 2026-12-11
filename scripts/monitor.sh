@@ -59,7 +59,7 @@ read_state() {
     use=(); avail=(); lvsize=(); vgfree=()
     while read -r fs total used av pct mnt; do
         [[ "$fs" == Filesystem ]] && continue
-        use["$mnt"]="${pct%%%}"
+        use["$mnt"]="${pct%\%}"
         avail["$mnt"]="$av"
     done < <(df -P -m "${MOUNTS[@]}" | awk 'NF >= 6')
     while read -r vg lv sz; do
