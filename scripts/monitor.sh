@@ -2,41 +2,32 @@
 set -Eeuo pipefail
 export LC_ALL=C
 
+# Cible configurable : par défaut, le LV du laboratoire LVM-Manager.
+VG="${LM_VG_NAME:-vg_lvm_manager}"
+LV="${LM_LV_NAME:-lv_data}"
+MNT="${LM_MOUNT_POINT:-/mnt/lvm-manager}"
 THRESHOLD="${THRESHOLD:-90}"
-STEP="${STEP:-128}"          # MiB par extension
-ROOM="${ROOM:-100}"          # MiB libres sur un autre FS pour différer
-INTERVAL="${INTERVAL:-2}"
+STEP="${STEP:-128}"          # MiB proposés par extension
+INTERVAL="${INTERVAL:-3}"
 ALLOW="${ALLOW_LV_EXTEND:-NO}"
 PIDFILE="${PIDFILE:-/tmp/lv_monitor.pid}"
-TARGETS=("vg1:lv1:/mnt/lv1" "vg1:lv2:/mnt/lv2" "vg2:lv3:/mnt/lv3")
-
-declare -A use avail lvsize vgfree said expected
-MOUNTS=()
-VGS=()
 
 log() { printf '[%(%T)T] %s\n' -1 "$*"; }
 die() { log "[FATAL] $*"; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "Lancer avec sudo."
-[[ "$THRESHOLD" =~ ^([1-9]|[1-9][0-9]|100)$ ]] || die "THRESHOLD invalide."
-[[ "$STEP" =~ ^[1-9][0-9]*$ && "$ROOM" =~ ^[0-9]+$ && "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || die "STEP, ROOM ou INTERVAL invalide."
+[[ "$THRESHOLD" =~ ^([1-9]|[1-9][0-9]|100)$ ]] || die "THRESHOLD invalide (1-100)."
+[[ "$STEP" =~ ^[1-9][0-9]*$ && "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || die "STEP ou INTERVAL invalide."
 
 for cmd in df lvs vgs lvextend mountpoint findmnt readlink awk sleep; do
     command -v "$cmd" >/dev/null 2>&1 || die "Commande absente : $cmd"
 done
 
-# Vérifie que chaque montage correspond au LV attendu avant toute surveillance.
-for item in "${TARGETS[@]}"; do
-    IFS=: read -r vg lv mnt <<< "$item"
-    mountpoint -q "$mnt" || die "$mnt n'est pas monté."
-    src="$(findmnt -n -o SOURCE --target "$mnt" 2>/dev/null || true)"
-    actual="$(readlink -f "$src" 2>/dev/null || true)"
-    wanted="$(readlink -f "/dev/$vg/$lv" 2>/dev/null || true)"
-    [[ -n "$wanted" && "$actual" == "$wanted" ]] || die "Montage inattendu sur $mnt (attendu $vg/$lv)."
-    MOUNTS+=("$mnt")
-    expected["$mnt"]="$vg/$lv"
-    if [[ ! " ${VGS[*]} " =~ " $vg " ]]; then VGS+=("$vg"); fi
-done
+mountpoint -q "$MNT" || die "$MNT n'est pas un point de montage."
+src="$(findmnt -n -o SOURCE --target "$MNT" 2>/dev/null || true)"
+actual="$(readlink -f "$src" 2>/dev/null || true)"
+wanted="$(readlink -f "/dev/$VG/$LV" 2>/dev/null || true)"
+[[ -n "$wanted" && "$actual" == "$wanted" ]] || die "Montage inattendu sur $MNT (attendu $VG/$LV)."
 
 if [[ -e "$PIDFILE" ]]; then
     old="$(cat "$PIDFILE" 2>/dev/null || true)"
@@ -52,86 +43,30 @@ if [[ "$ALLOW" == YES ]]; then
 else
     log "[MODE SIMULATION] aucune modification du stockage."
 fi
-log "Cibles : vg1/lv1, vg1/lv2, vg2/lv3 | seuil=$THRESHOLD% | pas=+$STEP MiB | ROOM=$ROOM MiB | intervalle=$INTERVAL s"
-
-read_state() {
-    local fs total used av pct mnt vg lv sz fr item
-    use=(); avail=(); lvsize=(); vgfree=()
-    while read -r fs total used av pct mnt; do
-        [[ "$fs" == Filesystem ]] && continue
-        use["$mnt"]="${pct%\%}"
-        avail["$mnt"]="$av"
-    done < <(df -P -m "${MOUNTS[@]}" | awk 'NF >= 6')
-    while read -r vg lv sz; do
-        [[ -n "$vg" && -n "$lv" ]] || continue
-        lvsize["$vg/$lv"]="${sz%.*}"
-    done < <(lvs --noheadings --units m --nosuffix -o vg_name,lv_name,lv_size)
-    for vg in "${VGS[@]}"; do
-        fr="$(vgs --noheadings --units m --nosuffix -o vg_free "$vg" | awk 'NF {print int($1); exit}')"
-        vgfree["$vg"]="${fr:-0}"
-    done
-}
-
-other_with_room() {
-    local ignored="$1" m
-    for m in "${MOUNTS[@]}"; do
-        [[ "$m" == "$ignored" ]] && continue
-        if (( ${avail[$m]:-0} >= ROOM )); then printf '%s' "$m"; return 0; fi
-    done
-    return 1
-}
-
-grow() {
-    local vg="$1" lv="$2" mnt="$3" key="$1/$2" other free
-    if other="$(other_with_room "$mnt")"; then
-        log "[REPORT] $key à ${use[$mnt]}%, mais $other conserve ${avail[$other]} MiB libres : pas d'extension."
-        return
-    fi
-    free="${vgfree[$vg]:-0}"
-    if (( free >= STEP )); then
-        if [[ "$ALLOW" == YES ]]; then
-            log "[ACTION] $key atteint ${use[$mnt]}% : extension +$STEP MiB."
-            if lvextend -r -L "+${STEP}M" "/dev/$vg/$lv"; then
-                read_state
-                log "[OK] Extension de $key terminée."
-            else
-                log "[ECHEC] lvextend a échoué pour $key ; surveillance poursuivie."
-            fi
-        else
-            log "[SIMULATION] lvextend -r -L +${STEP}M /dev/$vg/$lv"
-        fi
-    elif (( free > 0 )); then
-        if [[ "$ALLOW" == YES ]]; then
-            log "[ACTION] $key : reliquat VG de $free MiB, allocation du disponible."
-            if lvextend -r -l +100%FREE "/dev/$vg/$lv"; then
-                read_state
-                log "[OK] Allocation du reliquat terminée pour $key."
-            else
-                log "[ECHEC] Allocation du reliquat impossible pour $key ; surveillance poursuivie."
-            fi
-        else
-            log "[SIMULATION] lvextend -r -l +100%FREE /dev/$vg/$lv ($free MiB)."
-        fi
-    else
-        log "[ALERTE] $vg n'a plus d'espace libre : extension de $key impossible."
-    fi
-}
+log "Cible : $VG/$LV sur $MNT | seuil=$THRESHOLD% | pas=+$STEP MiB | intervalle=$INTERVAL s"
 
 while true; do
-    read_state
-    line=""
-    for item in "${TARGETS[@]}"; do
-        IFS=: read -r vg lv mnt <<< "$item"
-        line+=" | $vg/$lv ${use[$mnt]:-?}% libresFS=${avail[$mnt]:-?}MiB LV=${lvsize[$vg/$lv]:-?}MiB"
-    done
-    for vg in "${VGS[@]}"; do line+=" | libre $vg=${vgfree[$vg]:-?}MiB"; done
-    log "[MESURE]$line"
+    read -r fs total used available percent mountpoint_path < <(df -P -m "$MNT" | awk 'NR==2 {print $1, $2, $3, $4, $5, $6}')
+    percent="${percent%%%}"
+    lv_size="$(lvs --noheadings --units m --nosuffix -o lv_size "$VG/$LV" | awk 'NF {printf "%.0f", $1; exit}')"
+    vg_free="$(vgs --noheadings --units m --nosuffix -o vg_free "$VG" | awk 'NF {printf "%.0f", $1; exit}')"
+    log "[MESURE] $VG/$LV | utilisation=${percent}% | FS libres=${available}MiB | LV=${lv_size:-?}MiB | VG libres=${vg_free:-?}MiB"
 
-    for item in "${TARGETS[@]}"; do
-        IFS=: read -r vg lv mnt <<< "$item"
-        if [[ "${use[$mnt]:-}" =~ ^[0-9]+$ ]] && (( use[$mnt] >= THRESHOLD )); then
-            grow "$vg" "$lv" "$mnt"
+    if [[ "$percent" =~ ^[0-9]+$ ]] && (( percent >= THRESHOLD )); then
+        if (( ${vg_free:-0} >= STEP )); then
+            if [[ "$ALLOW" == YES ]]; then
+                log "[ACTION] Seuil atteint : extension de +$STEP MiB."
+                if lvextend -r -L "+${STEP}M" "/dev/$VG/$LV"; then
+                    log "[OK] Extension terminée."
+                else
+                    log "[ECHEC] lvextend a échoué ; surveillance poursuivie."
+                fi
+            else
+                log "[SIMULATION] Seuil atteint : lvextend -r -L +${STEP}M /dev/$VG/$LV"
+            fi
+        else
+            log "[ALERTE] Espace libre insuffisant dans $VG pour un pas de $STEP MiB."
         fi
-    done
+    fi
     sleep "$INTERVAL"
 done
