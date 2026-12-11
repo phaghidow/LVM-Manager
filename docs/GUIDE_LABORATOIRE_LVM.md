@@ -102,7 +102,7 @@ Ouvrir un deuxième terminal et exécuter :
     LM_FILE_MAX_MB=100 \
     ./build/lvm-manager
 
-Le terminal C affiche les créations [CREATE], les suppressions [DELETE], la taille des fichiers et le nombre de fichiers actifs. Le taux de suppression à 1/minute rend les suppressions permet d'observer occasionnellement une suppression sans freiner fortement le remplissage. Les événements suivent un processus de Poisson : leur fréquence est aléatoire, donc le nombre exact et le moment des suppressions ne sont pas garantis.
+Le terminal C affiche les créations [CREATE], les suppressions [DELETE], la taille des fichiers et le nombre de fichiers actifs. Le taux de suppression de 1 fichier/minute permet d'observer occasionnellement une suppression sans freiner fortement le remplissage. Les événements suivent un processus de Poisson : leur fréquence est aléatoire, donc le nombre exact et le moment des suppressions ne sont pas garantis.
 
 Le générateur est limité à 100 fichiers simultanés. Les fichiers sont créés sur /mnt/lvm-manager et consomment réellement l'espace du LV.
 
