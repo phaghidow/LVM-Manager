@@ -1,38 +1,82 @@
 # LVM Manager
 
-Projet pédagogique C/POSIX threads + Bash : création et suppression concurrentes de fichiers sur un système de fichiers hébergé dans un volume logique LVM.
+Projet pédagogique en C/POSIX threads et Bash : création et suppression concurrentes de fichiers dans un système de fichiers hébergé sur un volume logique LVM.
 
-## Fonctions
-- Threads Creator et Deleter indépendants.
-- Délais exponentiels associés à un processus de Poisson; taux calculé sur les événements des 60 dernières secondes, avec valeurs initiales si aucun événement récent.
-- Fichiers de 10 à 100 Mo; plafond de 100 fichiers gérés.
-- Synchronisation mutex/condition variable; journal CSV.
-- Surveillance de l'occupation toutes les 5 secondes, seuil 90% par défaut.
-- Extension LVM en simulation par défaut; action réelle seulement avec opt-in explicite.
+## Architecture compacte
+
+- \`src/main.c\` : initialisation, synchronisation et arrêt propre.
+- \`src/workers.c\` : les deux threads Creator et Deleter.
+- \`src/core.c\` : configuration, délais de Poisson et historique CSV.
+- \`include/lvm_manager.h\` : interface commune.
+- \`scripts/monitor.sh\` : surveillance de l'occupation et simulation d'extension LVM.
+
+Les modules connexes sont regroupés en **3 fichiers C et 1 script Bash**. Le Makefile crée automatiquement le dossier \`build/\`; le script de préparation séparé n'est donc plus nécessaire.
+
+## Fonctionnalités
+
+- Deux threads POSIX : création et suppression.
+- Délais exponentiels du processus de Poisson; taux estimé à partir des événements des 60 dernières secondes.
+- Fichiers de 10 à 100 Mo, plafond dur de 100 fichiers.
+- Le paramètre \`LM_MAX_FILES\` permet uniquement de réduire ce plafond pour les essais (1 à 100).
+- Synchronisation par mutex et variable de condition; attente bloquante au lieu d'une boucle de scrutation.
+- Historique CSV des opérations.
+- Surveillance du point de montage; seuil de 90 % par défaut.
+- Extension LVM en simulation par défaut.
 
 ## Pré-requis
-Linux, GCC, GNU Make. Pour le script de surveillance : lvm2, df et mountpoint. Préparer au préalable un système de fichiers de TP dédié et monté, accessible en écriture.
 
-## Compiler et lancer
-```bash
-chmod +x scripts/*.sh
-./scripts/setup.sh
+Linux, GCC, GNU Make. Pour la surveillance : \`lvm2\`, \`df\`, \`mountpoint\` et les utilitaires GNU usuels.
+
+## Compilation
+
+Depuis la racine du dépôt :
+
+\`\`\`bash
+make clean
 make
+\`\`\`
+
+Le binaire sera créé dans \`build/lvm-manager\`.
+
+## Premier test prudent (sans volume LVM)
+
+Ce test utilise un dossier ordinaire dans le répertoire personnel, limite le programme à deux fichiers et conserve les tailles nominales de 10 à 100 Mo. Vérifier d'abord l'espace disque disponible.
+
+\`\`\`bash
+mkdir -p "$HOME/lvm-manager-test"
+LM_MOUNT_POINT="$HOME/lvm-manager-test" \\
+LM_MAX_FILES=2 \\
+LM_CREATE_RATE=30 \\
+LM_DELETE_RATE=0.5 \\
+./build/lvm-manager
+\`\`\`
+
+Arrêter avec Ctrl+C. Les fichiers restants ne sont pas supprimés automatiquement. Pour les retirer après avoir arrêté le programme, vérifier le contenu du dossier de test avant de supprimer uniquement les fichiers \`lvm_file_*.dat\` créés par ce projet.
+
+## Lancement sur le point de montage de TP
+
+Préparer et monter manuellement un système de fichiers de TP dédié, puis :
+
+\`\`\`bash
+chmod +x scripts/monitor.sh
 LM_MOUNT_POINT=/mnt/lvm-manager ./build/lvm-manager
-```
-Arrêter avec Ctrl+C. Les fichiers restants sont conservés. Le programme exige un répertoire existant accessible en écriture. Variables : LM_MOUNT_POINT, LM_HISTORY_FILE, LM_CREATE_RATE, LM_DELETE_RATE.
+\`\`\`
 
-## Surveillance
-```bash
-./scripts/monitor.sh
-``
-Variables : LM_MOUNT_POINT, LM_VG_NAME (défaut vg_lvm_manager), LM_LV_NAME (défaut lv_data), LM_THRESHOLD_PERCENT, LM_EXTENSION_GB, LM_MAX_LV_GB, LM_MONITOR_INTERVAL.
+Dans un autre terminal, le moniteur démarre en simulation :
 
-Le mode par défaut est une simulation sans modification du stockage. Pour demander une extension réelle :
-```bash
-sudo env ALLOW_LV_EXTEND=YES ./scripts/monitor.sh
-``
-À utiliser uniquement dans une VM de TP avec des volumes dédiés, après vérification des noms et sauvegarde des données utiles. `lvextend -r` modifie le stockage. Le script setup ne crée ni ne formate aucun disque/PV/VG/LV.
+\`\`\`bash
+LM_MOUNT_POINT=/mnt/lvm-manager ./scripts/monitor.sh
+\`\`\`
 
-## Notes
-`posix_fallocate` réserve réellement l'espace demandé (fichiers non sparse). Seuls les fichiers dont le nom commence par `lvm_file_` sont gérés. La validation de compilation et le test fonctionnel sur RHEL restent à effectuer dans la VM.
+Le moniteur ne modifie pas le stockage par défaut. L'extension réelle exige l'opt-in explicite \`ALLOW_LV_EXTEND=YES\`; ne l'utiliser que sur des volumes de TP dédiés, après avoir vérifié les noms VG/LV et les données présentes.
+
+## Variables
+
+- \`LM_MOUNT_POINT\` : répertoire cible (défaut \`/mnt/lvm-manager\`).
+- \`LM_HISTORY_FILE\` : fichier CSV (défaut \`logs/history.csv\`).
+- \`LM_CREATE_RATE\`, \`LM_DELETE_RATE\` : taux initiaux par minute.
+- \`LM_MAX_FILES\` : plafond d'essai entre 1 et 100; ne peut jamais dépasser 100.
+- \`LM_VG_NAME\`, \`LM_LV_NAME\` : noms du groupe et du volume logiques.
+- \`LM_THRESHOLD_PERCENT\`, \`LM_EXTENSION_GB\`, \`LM_MAX_LV_GB\`, \`LM_MONITOR_INTERVAL\` : paramètres du moniteur.
+
+Le dossier parent d'un chemin \`LM_HISTORY_FILE\` personnalisé doit déjà exister.
