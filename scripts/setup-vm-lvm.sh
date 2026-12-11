@@ -15,11 +15,13 @@ die() { echo "[FATAL] $*" >&2; exit 1; }
 [[ -n "$DISK1" && -n "$DISK2" ]] || die "Définir DISK1 et DISK2 avec les chemins confirmés par lsblk."
 [[ "$DISK1" != "$DISK2" ]] || die "DISK1 et DISK2 doivent être différents."
 
-for cmd in lsblk findmnt wipefs pvs vgs lvs pvcreate vgcreate lvcreate mkfs.ext4 mount mountpoint blockdev; do
+for cmd in lsblk findmnt wipefs pvs vgs lvs pvcreate vgcreate lvcreate mkfs.ext4 mount mountpoint blockdev readlink; do
     command -v "$cmd" >/dev/null 2>&1 || die "Commande absente : $cmd"
 done
 
-root_source="$(findmnt -n -o SOURCE /)"
+DISK1="$(readlink -f "$DISK1")"
+DISK2="$(readlink -f "$DISK2")"
+root_source="$(readlink -f "$(findmnt -n -o SOURCE /)")"
 root_chain="$(lsblk -s -nrpo NAME "$root_source" 2>/dev/null || true)"
 check_disk() {
     local disk="$1" kind size mounts
