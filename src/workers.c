@@ -1,5 +1,4 @@
 #include "lvm_manager.h"
-
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -8,190 +7,145 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
 static unsigned int worker_seed(unsigned int salt)
 {
-    struct timespec now;
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_REALTIME, &ts);
+    return (unsigned int)ts.tv_nsec ^ (unsigned int)ts.tv_sec ^ (unsigned int)getpid() ^ salt;
+}
 
-    (void)clock_gettime(CLOCK_REALTIME, &now);
-    return (unsigned int)now.tv_nsec ^
-           (unsigned int)now.tv_sec ^
-           (unsigned int)getpid() ^ salt;
+static unsigned long long free_bytes(const char *path)
+{
+    struct statvfs st;
+    if (statvfs(path, &st) != 0) return 0;
+    return (unsigned long long)st.f_bavail * st.f_frsize;
+}
+
+static int choose_most_free(manager_t *m)
+{
+    size_t i;
+    int best = -1;
+    unsigned long long best_free = 0;
+    for (i = 0; i < m->mount_count; ++i) {
+        unsigned long long available = free_bytes(m->mount_points[i]);
+        if (best < 0 || available > best_free) {
+            best = (int)i;
+            best_free = available;
+        }
+    }
+    return best;
 }
 
 void *creator_thread(void *argument)
 {
-    manager_t *manager = argument;
+    manager_t *m = argument;
     unsigned int seed = worker_seed(0x13579U);
-
     for (;;) {
-        unsigned int delay = poisson_delay_milliseconds(
-            config_initial_create_rate(), &seed);
-        unsigned int min_mb = config_file_min_mb();
-        unsigned int max_mb = config_file_max_mb();
+        unsigned int delay = poisson_delay_milliseconds(config_initial_create_rate(), &seed);
+        unsigned int min_mb = config_file_min_mb(), max_mb = config_file_max_mb();
         unsigned int size_mb;
-        char filename[128];
-        char temporary_path[1024];
-        char final_path[1024];
-        int descriptor;
-        int allocation_error;
+        char name[128], tmp[1024], final[1024];
+        int target, fd, alloc_error;
+        if (manager_wait_milliseconds(m, delay)) break;
 
-        if (manager_wait_milliseconds(manager, delay) != 0)
-            break;
-
-        pthread_mutex_lock(&manager->mutex);
-        if (manager->stopping || manager->active_files >= config_max_files()) {
-            pthread_mutex_unlock(&manager->mutex);
-            continue;
+        pthread_mutex_lock(&m->mutex);
+        if (m->stopping || m->active_files >= config_max_files()) {
+            pthread_mutex_unlock(&m->mutex); continue;
         }
-        pthread_mutex_unlock(&manager->mutex);
+        target = choose_most_free(m);
+        pthread_mutex_unlock(&m->mutex);
+        if (target < 0) continue;
 
         size_mb = min_mb + (unsigned int)(rand_r(&seed) % (max_mb - min_mb + 1U));
+        snprintf(name, sizeof name, "lvm_file_%ld_%u.dat", (long)time(NULL), rand_r(&seed));
+        if (snprintf(tmp, sizeof tmp, "%s/.%s.tmp", m->mount_points[target], name) >= (int)sizeof tmp ||
+            snprintf(final, sizeof final, "%s/%s", m->mount_points[target], name) >= (int)sizeof final) {
+            fprintf(stderr, "[CREATE][ERROR] Chemin trop long.\n"); continue;
+        }
+        fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, 0644);
+        if (fd < 0) { perror("[CREATE] open"); continue; }
+        alloc_error = posix_fallocate(fd, 0, (off_t)size_mb * 1024 * 1024);
+        if (alloc_error != 0) {
+            fprintf(stderr, "[CREATE][PLEIN] %s : %s\n", m->mount_points[target], strerror(alloc_error));
+            close(fd); unlink(tmp); continue;
+        }
+        if (close(fd) != 0) { perror("[CREATE] close"); unlink(tmp); continue; }
 
-        (void)snprintf(filename, sizeof filename, "lvm_file_%ld_%u.dat",
-                       (long)time(NULL), rand_r(&seed));
-        if (snprintf(temporary_path, sizeof temporary_path,
-                     "%s/.%s.tmp", manager->mount_point, filename) >=
-                (int)sizeof temporary_path ||
-            snprintf(final_path, sizeof final_path, "%s/%s",
-                     manager->mount_point, filename) >= (int)sizeof final_path) {
-            fprintf(stderr, "[CREATE][ERREUR] Chemin de fichier trop long.\n");
+        pthread_mutex_lock(&m->mutex);
+        if (m->stopping || m->active_files >= config_max_files() || rename(tmp, final) != 0) {
+            int saved = errno;
+            pthread_mutex_unlock(&m->mutex);
+            unlink(tmp);
+            if (saved) { errno = saved; perror("[CREATE] publication"); }
             continue;
         }
-
-        descriptor = open(temporary_path, O_CREAT | O_EXCL | O_WRONLY, 0644);
-        if (descriptor < 0) {
-            perror("[CREATE] open fichier temporaire");
-            continue;
-        }
-
-        allocation_error = posix_fallocate(
-            descriptor, 0, (off_t)size_mb * 1024 * 1024);
-        if (allocation_error != 0) {
-            fprintf(stderr, "[CREATE][ERREUR] Allocation de %u Mio : %s\n",
-                    size_mb, strerror(allocation_error));
-            (void)close(descriptor);
-            (void)unlink(temporary_path);
-            continue;
-        }
-
-        if (close(descriptor) != 0) {
-            perror("[CREATE] close fichier");
-            (void)unlink(temporary_path);
-            continue;
-        }
-
-        pthread_mutex_lock(&manager->mutex);
-        if (manager->stopping ||
-            manager->active_files >= config_max_files()) {
-            pthread_mutex_unlock(&manager->mutex);
-            (void)unlink(temporary_path);
-            continue;
-        }
-
-        if (rename(temporary_path, final_path) != 0) {
-            int saved_errno = errno;
-            pthread_mutex_unlock(&manager->mutex);
-            (void)unlink(temporary_path);
-            errno = saved_errno;
-            perror("[CREATE] publication du fichier");
-            continue;
-        }
-
-        ++manager->active_files;
+        ++m->active_files;
         {
-            size_t active = manager->active_files;
-            pthread_mutex_unlock(&manager->mutex);
-
-            if (history_append(manager->history_file, "CREATE",
-                               filename, size_mb) != 0)
+            size_t active = m->active_files;
+            pthread_mutex_unlock(&m->mutex);
+            if (history_append(m->history_file, "CREATE", name, size_mb, m->mount_points[target]) != 0)
                 perror("[HISTORY] CREATE");
-
-            printf("[CREATE] %-34s | %3u Mio | actifs %3zu/%u\n",
-                   filename, size_mb, active, config_max_files());
+            printf("[CREATE] %-32s | %3u Mio | %s | actifs %zu/%u\n",
+                   name, size_mb, m->mount_points[target], active, config_max_files());
         }
     }
-
     return NULL;
 }
 
+typedef struct { char name[NAME_MAX + 1]; char mount[512]; } file_entry;
+
 void *deleter_thread(void *argument)
 {
-    manager_t *manager = argument;
+    manager_t *m = argument;
     unsigned int seed = worker_seed(0x24680U);
-
     for (;;) {
-        DIR *directory;
-        struct dirent *entry;
-        char names[LM_HARD_MAX_FILES][NAME_MAX + 1];
-        size_t count = 0;
-        size_t selected;
-        char path[1024];
-        char deleted_name[NAME_MAX + 1];
+        file_entry files[LM_HARD_MAX_FILES];
+        size_t count = 0, i, selected, active = 0;
         int deleted = 0;
-        size_t active = 0;
-        unsigned int delay = poisson_delay_milliseconds(
-            config_initial_delete_rate(), &seed);
+        unsigned int delay = poisson_delay_milliseconds(config_initial_delete_rate(), &seed);
+        if (manager_wait_milliseconds(m, delay)) break;
 
-        if (manager_wait_milliseconds(manager, delay) != 0)
-            break;
-
-        pthread_mutex_lock(&manager->mutex);
-        if (manager->stopping || manager->active_files == 0) {
-            pthread_mutex_unlock(&manager->mutex);
-            continue;
+        pthread_mutex_lock(&m->mutex);
+        if (m->stopping || m->active_files == 0) {
+            pthread_mutex_unlock(&m->mutex); continue;
         }
-
-        directory = opendir(manager->mount_point);
-        if (!directory) {
-            pthread_mutex_unlock(&manager->mutex);
-            perror("[DELETE] opendir");
-            continue;
+        for (i = 0; i < m->mount_count && count < LM_HARD_MAX_FILES; ++i) {
+            DIR *d = opendir(m->mount_points[i]);
+            struct dirent *e;
+            if (!d) continue;
+            while ((e = readdir(d)) != NULL && count < LM_HARD_MAX_FILES) {
+                struct stat st;
+                if (strncmp(e->d_name, "lvm_file_", 9) != 0) continue;
+                if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode))
+                    continue;
+                snprintf(files[count].name, sizeof files[count].name, "%s", e->d_name);
+                snprintf(files[count].mount, sizeof files[count].mount, "%s", m->mount_points[i]);
+                ++count;
+            }
+            closedir(d);
         }
-
-        while ((entry = readdir(directory)) != NULL &&
-               count < LM_HARD_MAX_FILES) {
-            struct stat info;
-
-            if (strncmp(entry->d_name, "lvm_file_", 9) != 0)
-                continue;
-            if (fstatat(dirfd(directory), entry->d_name, &info,
-                        AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(info.st_mode))
-                continue;
-
-            (void)snprintf(names[count], sizeof names[count], "%s", entry->d_name);
-            ++count;
-        }
-        closedir(directory);
-
-        if (count == 0) {
-            pthread_mutex_unlock(&manager->mutex);
-            continue;
-        }
-
+        if (!count) { pthread_mutex_unlock(&m->mutex); continue; }
         selected = (size_t)(rand_r(&seed) % (unsigned int)count);
-        (void)snprintf(path, sizeof path, "%s/%s",
-                       manager->mount_point, names[selected]);
-        (void)snprintf(deleted_name, sizeof deleted_name, "%s", names[selected]);
-
-        if (unlink(path) == 0) {
-            if (manager->active_files > 0)
-                --manager->active_files;
-            active = manager->active_files;
-            deleted = 1;
+        {
+            char path[1024];
+            snprintf(path, sizeof path, "%s/%s", files[selected].mount, files[selected].name);
+            if (unlink(path) == 0) {
+                if (m->active_files) --m->active_files;
+                active = m->active_files;
+                deleted = 1;
+            }
         }
-        pthread_mutex_unlock(&manager->mutex);
-
+        pthread_mutex_unlock(&m->mutex);
         if (deleted) {
-            if (history_append(manager->history_file, "DELETE",
-                               deleted_name, 0) != 0)
+            if (history_append(m->history_file, "DELETE", files[selected].name, 0, files[selected].mount) != 0)
                 perror("[HISTORY] DELETE");
-            printf("[DELETE] %-34s | actifs %3zu/%u\n",
-                   deleted_name, active, config_max_files());
+            printf("[DELETE] %-32s | %s | actifs %zu/%u\n",
+                   files[selected].name, files[selected].mount, active, config_max_files());
         }
     }
-
     return NULL;
 }
