@@ -147,6 +147,7 @@ Dans un autre terminal, depuis le dépôt :
 
 ```bash
 cd ~/LVM-Manager
+sudo env \
 LM_MOUNT_POINT=/mnt/lvm-manager \
 LM_VG_NAME=vg_lvm_manager \
 LM_LV_NAME=lv_data \
@@ -157,7 +158,9 @@ LM_MONITOR_INTERVAL=3 \
 
 Le seuil à 1 % est choisi uniquement pour rendre le test observable rapidement. Le seuil normal du projet est 90 %.
 
-Le mode par défaut est **SIMULATION** : le script affiche la commande d'extension proposée mais ne modifie pas le LV. Arrêter avec Ctrl+C.
+Le moniteur doit être lancé avec **sudo**, car les commandes `vgs` et `lvs` ont besoin des droits administrateur pour lire les métadonnées LVM. Le mode par défaut est **SIMULATION** : le script affiche la commande d'extension proposée mais ne modifie pas le LV. Arrêter avec Ctrl+C.
+
+Le calcul des tailles est effectué en octets afin de ne pas tronquer les valeurs décimales en Gio. Le script ne propose un agrandissement que si le pas complet (`LM_EXTENSION_GB`, 1 Gio par défaut) tient à la fois dans l'espace libre du VG et sous le plafond `LM_MAX_LV_GB` (20 Gio par défaut).
 
 Pour expliquer le calcul, présenter :
 - le pourcentage utilisé fourni par `df` ;
@@ -166,6 +169,8 @@ Pour expliquer le calcul, présenter :
 - le seuil, le pas d'extension et la taille maximale configurés.
 
 **Pour cette séance, ne pas activer le mode réel.** Ne pas définir `ALLOW_LV_EXTEND=YES`. La simulation suffit à démontrer la logique et évite toute modification du stockage pendant la présentation.
+
+Résultat du test sur RHEL 10.3 : avec une occupation de 4 % et un seuil de test de 1 %, le moniteur a détecté le dépassement et affiché la proposition `lvextend -r -L +1G vg_lvm_manager/lv_data`. Après arrêt, le LV était toujours à 10 Gio et le VG conservait 10 Gio libres : aucune modification du stockage n'avait eu lieu.
 
 ## 6. Comprendre le code avant la présentation
 
