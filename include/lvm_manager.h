@@ -4,12 +4,13 @@
 #include <pthread.h>
 #include <stddef.h>
 
-#define LM_DEFAULT_MOUNT_POINT "/mnt/lvm-manager"
+#define LM_MOUNT_COUNT 3U
+#define LM_DEFAULT_MOUNT_POINTS "/mnt/lv1:/mnt/lv2:/mnt/lv3"
 #define LM_DEFAULT_HISTORY_FILE "logs/history.csv"
 #define LM_HARD_MAX_FILES 100U
 #define LM_MIN_FILE_MB 10U
 #define LM_MAX_FILE_MB 100U
-#define LM_DEFAULT_CREATE_RATE 120.0
+#define LM_DEFAULT_CREATE_RATE 18.0
 #define LM_DEFAULT_DELETE_RATE 1.0
 
 typedef struct {
@@ -17,13 +18,14 @@ typedef struct {
     pthread_cond_t condition;
     size_t active_files;
     int stopping;
-    char mount_point[512];
+    size_t mount_count;
+    char mount_points[LM_MOUNT_COUNT][512];
     char history_file[512];
 } manager_t;
 
 /* Configuration */
 int config_prepare_directories(void);
-const char *config_mount_point(void);
+int config_load_mount_points(manager_t *manager);
 const char *config_history_file(void);
 unsigned int config_max_files(void);
 unsigned int config_file_min_mb(void);
@@ -36,7 +38,6 @@ unsigned int poisson_delay_milliseconds(double lambda_per_minute, unsigned int *
 int history_initialize(const char *path);
 int history_append(const char *path, const char *operation,
                    const char *filename, unsigned int size_mb);
-double history_rate_per_minute(const char *path, const char *operation);
 
 /* Shared manager state and workers */
 int manager_wait_milliseconds(manager_t *manager, unsigned int milliseconds);
