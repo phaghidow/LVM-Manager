@@ -158,7 +158,7 @@ LM_MONITOR_INTERVAL=3 \
 
 Le seuil à 1 % est choisi uniquement pour rendre le test observable rapidement. Le seuil normal du projet est 90 %.
 
-Le moniteur doit être lancé avec **sudo**, car les commandes `vgs` et `lvs` ont besoin des droits administrateur pour lire les métadonnées LVM. Le mode par défaut est **SIMULATION** : le script affiche la commande d'extension proposée mais ne modifie pas le LV. Arrêter avec Ctrl+C.
+Le moniteur doit être lancé avec **sudo**, car les commandes `vgs` et `lvs` ont besoin des droits administrateur pour lire les métadonnées LVM. À chaque cycle, il affiche le pourcentage d'occupation et le seuil configuré. Le mode par défaut est **SIMULATION** : le script affiche la commande d'extension proposée mais ne modifie pas le LV. Arrêter avec Ctrl+C.
 
 Le calcul des tailles est effectué en octets afin de ne pas tronquer les valeurs décimales en Gio. Le script ne propose un agrandissement que si le pas complet (`LM_EXTENSION_GB`, 1 Gio par défaut) tient à la fois dans l'espace libre du VG et sous le plafond `LM_MAX_LV_GB` (20 Gio par défaut).
 
