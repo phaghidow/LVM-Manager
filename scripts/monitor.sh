@@ -3,15 +3,18 @@ set -Eeuo pipefail
 export LC_ALL=C
 VG="${LM_VG_NAME:-vg_lvm_manager}"; LV="${LM_LV_NAME:-lv_data}"; MNT="${LM_MOUNT_POINT:-/mnt/lvm-manager}"
 THRESHOLD="${THRESHOLD:-90}"; STEP="${STEP:-1024}"; INTERVAL="${INTERVAL:-2}"; ALLOW="${ALLOW_LV_EXTEND:-NO}"; MAX_LV_GB="${LM_MAX_LV_GB:-20}"
+EXPECTED_PV="${LM_EXPECTED_PV:-/dev/nvme0n2}"
 PIDFILE="${PIDFILE:-/tmp/lv_monitor.pid}"
 log(){ printf '[%(%T)T] %s\n' -1 "$*"; }; die(){ log "[FATAL] $*"; exit 1; }
 [[ $EUID -eq 0 ]]||die "Lancer avec sudo."
 [[ "$THRESHOLD" =~ ^([1-9]|[1-9][0-9]|100)$ ]]||die "THRESHOLD invalide."
 [[ "$STEP" =~ ^[1-9][0-9]*$ && "$INTERVAL" =~ ^[1-9][0-9]*$ && "$MAX_LV_GB" =~ ^[1-9][0-9]*$ ]]||die "Paramètres invalides."
-for c in df lvs vgs lvextend mountpoint findmnt readlink awk sleep;do command -v "$c">/dev/null 2>&1||die "Commande absente: $c";done
+for c in df lvs vgs pvs lvextend mountpoint findmnt readlink awk sleep;do command -v "$c">/dev/null 2>&1||die "Commande absente: $c";done
 mountpoint -q "$MNT"||die "$MNT n'est pas monté."
 src="$(findmnt -n -o SOURCE --target "$MNT" 2>/dev/null||true)"; actual="$(readlink -f "$src" 2>/dev/null||true)"; wanted="$(readlink -f "/dev/$VG/$LV" 2>/dev/null||true)"
 [[ -n "$wanted" && "$actual" == "$wanted" ]]||die "Montage inattendu: $MNT (attendu $VG/$LV)."
+pv_list="$(pvs --noheadings -o pv_name --select "vg_name=$VG" 2>/dev/null | awk 'NF{print $1}')"
+[[ "$pv_list" == "$EXPECTED_PV" ]]||die "Le VG $VG doit utiliser uniquement $EXPECTED_PV (PV détectés: ${pv_list:-aucun})."
 if [[ -e "$PIDFILE" ]];then old="$(cat "$PIDFILE" 2>/dev/null||true)";[[ ! "$old" =~ ^[0-9]+$ ]]||! kill -0 "$old" 2>/dev/null||die "Moniteur déjà actif (PID $old).";rm -f "$PIDFILE";fi
 echo "$$">"$PIDFILE";trap 'rm -f "$PIDFILE"' EXIT;trap 'exit 0' INT TERM HUP
 if [[ "$ALLOW" == YES ]];then log "[MODE ACTIF] extension automatique ; plafond LV=${MAX_LV_GB} GiB.";else log "[MODE SIMULATION] aucune modification.";fi
