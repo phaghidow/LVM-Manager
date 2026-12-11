@@ -2,7 +2,7 @@
 
 ## 1. Architecture du laboratoire
 
-Le disque dédié /dev/nvme0n2 (20 Gio) est initialisé comme PV. Il alimente le VG vg_lvm_manager, qui contient le LV lv_data (10 Gio initialement). Le LV est formaté en XFS et monté sur /mnt/lvm-manager.
+Le disque dédié /dev/nvme0n2 (20 Gio) est initialisé comme PV. Il alimente le VG vg_lvm_manager, qui contient le LV lv_data (10 Gio à la création, étendu à 11 Gio lors du premier test). Le LV est formaté en XFS et monté sur /mnt/lvm-manager.
 
 **Sécurité :** ne jamais utiliser le disque système /dev/nvme0n1 ni modifier le VG système rhel. Toutes les commandes d'extension doivent viser exclusivement vg_lvm_manager/lv_data.
 
@@ -120,11 +120,11 @@ Le générateur est limité à 100 fichiers simultanés. Les fichiers sont cré�
     tail -n 20 logs/monitor.log
     tail -n 15 logs/history.csv
 
-Résultat attendu après une extension : LV augmenté d'un Gio (par exemple 10 à 11 Gio), XFS agrandi, et espace libre du VG diminué d'environ un Gio. L'occupation en pourcentage baisse juste après l'extension, puis peut remonter si le générateur continue à créer des fichiers.
+Résultat attendu après la prochaine extension : LV augmenté d'un Gio (dans l'état actuel, de 11 à 12 Gio), XFS agrandi, et espace libre du VG diminué d'environ un Gio. L'occupation en pourcentage baisse juste après l'extension, puis peut remonter si le générateur continue à créer des fichiers.
 
 ### 5.5 Refaire la démonstration
 
-Chaque nouvelle exécution reprend la taille actuelle du LV. Par exemple, après une première extension de 10 à 11 Gio, la prochaine extension fera passer le LV de 11 à 12 Gio, si le seuil de 90 % est de nouveau atteint et si le VG dispose d'espace libre.
+Chaque nouvelle exécution reprend la taille actuelle du LV. Dans l'état actuel, le LV fait 11 Gio : la prochaine extension le fera passer à 12 Gio si le seuil de 90 % est atteint et si le VG dispose d'espace libre.
 
 Pour repartir avec un espace de données peu utilisé, arrêter d'abord les deux programmes, puis supprimer **uniquement les fichiers générés par le projet** :
 
