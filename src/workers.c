@@ -50,6 +50,8 @@ void *creator_thread(void *argument)
         unsigned int size_mb;
         char name[128], tmp[1024], final[1024];
         int target, fd, alloc_error;
+        unsigned long long available, required;
+
         if (manager_wait_milliseconds(m, delay)) break;
 
         pthread_mutex_lock(&m->mutex);
@@ -61,6 +63,15 @@ void *creator_thread(void *argument)
         if (target < 0) continue;
 
         size_mb = min_mb + (unsigned int)(rand_r(&seed) % (max_mb - min_mb + 1U));
+        available = free_bytes(m->mount_points[target]);
+        required = ((unsigned long long)size_mb + config_min_free_mb()) * 1024ULL * 1024ULL;
+        if (available <= required) {
+            fprintf(stderr, "[CREATE][PAUSE] %s : espace libre %.0f Mio ; reserve minimale %u Mio + fichier %u Mio.\n",
+                    m->mount_points[target], (double)available / (1024.0 * 1024.0),
+                    config_min_free_mb(), size_mb);
+            continue;
+        }
+
         snprintf(name, sizeof name, "lvm_file_%ld_%u.dat", (long)time(NULL), rand_r(&seed));
         if (snprintf(tmp, sizeof tmp, "%s/.%s.tmp", m->mount_points[target], name) >= (int)sizeof tmp ||
             snprintf(final, sizeof final, "%s/%s", m->mount_points[target], name) >= (int)sizeof final) {
