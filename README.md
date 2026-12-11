@@ -1,62 +1,90 @@
 # LVM Manager
 
-Gestionnaire LVM automatique en C/POSIX threads et Bash : génération concurrente de fichiers, surveillance de l'occupation et extension du volume logique lorsque le seuil est atteint.
+Gestionnaire expérimental LVM en C/POSIX threads et Bash : génération concurrente de fichiers, suivi de l'occupation et démonstration du redimensionnement des volumes logiques.
 
-## Architecture
+## Architecture logicielle actuelle
 
-- src/main.c : initialisation, synchronisation, configuration affichée et arrêt propre des threads.
-- src/workers.c : threads Creator et Deleter, allocation des fichiers et journalisation.
-- src/core.c : configuration, délais exponentiels du processus de Poisson et historique CSV.
-- scripts/monitor.sh : mesure de l'occupation, vérification du VG/LV et extension LVM.
-- scripts/run-demo.sh : compilation et lancement dans deux terminaux.
+- `src/main.c` : initialisation, synchronisation et arrêt des threads.
+- `src/workers.c` : threads Creator et Deleter, génération des fichiers et journalisation.
+- `src/core.c` : configuration, délais exponentiels (processus de Poisson) et historique CSV.
+- `scripts/monitor.sh` : moniteur Bash de l'architecture historique à un seul LV.
+- `scripts/run-demo.sh` : compilation et lancement de la démonstration historique.
 
-Le projet conserve deux threads POSIX, des fichiers de 10 à 100 Mio configurables dans cette plage, un maximum absolu de 100 fichiers et un historique dans logs/history.csv.
+Le générateur conserve deux threads POSIX, un maximum absolu de 100 fichiers simultanés, des fichiers de 10 à 100 Mio et un historique dans `logs/history.csv`.
 
-## Laboratoire
+## Architecture LVM cible du laboratoire
 
-Le disque dédié /dev/nvme0n2 alimente le VG vg_lvm_manager, qui contient le LV lv_data (10 Gio initialement), formaté en XFS et monté sur /mnt/lvm-manager.
-Le lanceur compare le périphérique réellement monté au LV attendu et vérifie les métadonnées avec sudo lvs et sudo vgs. Il ne cible jamais le VG système rhel.
+Deux disques virtuels dédiés sont initialisés chacun comme PV, puis réunis dans un VG commun :
 
-## Démonstration dans deux terminaux
+```text
+Disque virtuel 1                  Disque virtuel 2
+      PV1                              PV2
+        \                              /
+         +------ VG vg_lvm_manager ----+
+                        |
+              +---------+---------+
+              |         |         |
+            LV1       LV2       LV3
+           ext4      ext4      ext4
+```
 
-Depuis la racine du dépôt, lancer :
+Les trois LV partagent la capacité du VG. L'espace libre du VG peut être attribué à n'importe quel LV. Si le VG n'a plus d'extents libres, une opération de réallocation depuis un LV donneur vers un LV bénéficiaire peut être envisagée.
 
-    bash scripts/run-demo.sh
+**Important :** cette architecture à deux PV et trois LV est la cible du laboratoire. Le code actuellement présent dans cette branche n'implémente pas encore la gestion de trois points de montage ni le transfert automatique d'espace entre LV. `scripts/monitor.sh` et `scripts/run-demo.sh` ciblent encore le LV historique `lv_data`. Ne lancez pas ces scripts en pensant qu'ils pilotent déjà les trois LV.
 
-Le terminal initial affiche les paramètres et les opérations des threads C. Un deuxième terminal affiche le moniteur Bash : occupation XFS, taille du LV, espace libre du VG, seuil atteint et résultat de lvextend -r.
+## Règles de sécurité et de redimensionnement
 
-Le seuil par défaut est 90 %. L'extension se fait par pas de 1 Gio et le plafond par défaut est de 20 Gio. Ctrl+C dans le terminal C arrête également le moniteur. Les fichiers restants et l'historique sont conservés.
+- Ne jamais utiliser le disque système ni le VG système RHEL. Identifier les deux disques de laboratoire avec `lsblk -f` et vérifier leurs tailles et leurs points de montage avant toute opération.
+- Ne jamais réduire la taille d'un disque virtuel dans l'hyperviseur alors qu'il est utilisé comme PV.
+- Pour réduire un LV ext4, il faut arrêter les applications qui l'utilisent, démonter le système de fichiers, vérifier et réduire ext4, puis seulement réduire le LV. Une erreur d'ordre ou une taille cible trop petite peut détruire les données.
+- Le démontage impose une interruption de service : une réduction de LV ext4 n'est pas une opération transparente en continu.
+- Préférer d'abord l'allocation des extents libres du VG. Ne réduire un LV donneur que si sa capacité utilisée permet réellement cette réduction et si les données sont sauvegardées.
 
-## Paramètres de démonstration
+## Compilation
+
+Depuis la racine du dépôt :
+
+```bash
+make clean
+make
+```
+
+## Démonstration logicielle actuelle (un seul LV)
+
+La démonstration existante utilise `/mnt/lvm-manager` et `vg_lvm_manager/lv_data`. Elle ne doit être utilisée que si ce LV historique est encore monté et validé :
+
+```bash
+findmnt /mnt/lvm-manager
+sudo lvs -o vg_name,lv_name,lv_size
+sudo vgs vg_lvm_manager
+```
+
+Le moniteur est en simulation par défaut. Le mode actif historique utilise `ALLOW_LV_EXTEND=YES`; ne l'activer que si la cible affichée est vérifiée. Cette démonstration réalise une extension du LV unique, pas une redistribution entre trois LV.
+
+## Paramètres historiques du générateur
 
 | Variable | Défaut | Rôle |
 |---|---:|---|
-| LM_DEMO_THRESHOLD | 90 | Seuil d'extension (%) |
-| LM_EXTENSION_GB | 1 | Pas d'extension (Gio) |
-| LM_MAX_LV_GB | 20 | Plafond LV (Gio) |
-| LM_MONITOR_INTERVAL | 2 | Fréquence de mesure (secondes) |
 | LM_CREATE_RATE | 120 | Taux moyen de création (fichiers/minute) |
 | LM_DELETE_RATE | 1 | Taux moyen de suppression (fichiers/minute) |
-| LM_MAX_FILES | 100 | Nombre maximal de fichiers |
-| LM_FILE_MIN_MB | 99 | Taille minimale (Mio) |
-| LM_FILE_MAX_MB | 100 | Taille maximale (Mio) |
+| LM_MAX_FILES | 100 | Nombre maximal de fichiers simultanés |
+| LM_FILE_MIN_MB | 99 | Taille minimale dans la démonstration (Mio) |
+| LM_FILE_MAX_MB | 100 | Taille maximale dans la démonstration (Mio) |
+| LM_DEMO_THRESHOLD | 90 | Seuil historique d'extension (%) |
+| LM_EXTENSION_GB | 1 | Pas d'extension historique (Gio) |
+| LM_MAX_LV_GB | 20 | Plafond historique du LV (Gio) |
 
-Les délais entre opérations suivent une loi exponentielle associée au processus de Poisson. Les taux configurent une moyenne, pas une cadence fixe. Avec 120 créations/minute, 1 suppression/minute et des fichiers de 99 à 100 Mio, le seuil de 90 % est visé en environ une minute sur le LV de laboratoire actuellement étendu à 11 Gio. Ce délai est indicatif : il dépend des tirages de Poisson, de l'espace déjà utilisé et des performances du disque.
+Les taux suivent une loi de Poisson : ils représentent des moyennes, pas une cadence fixe. Le délai d'atteinte du seuil dépend de l'espace initial, des tirages aléatoires et des performances de la VM.
 
-Exemple pour ralentir la génération et augmenter les suppressions :
+## Vérification de l'historique
 
-    LM_CREATE_RATE=60 LM_DELETE_RATE=2 LM_FILE_MIN_MB=50 LM_FILE_MAX_MB=80 bash scripts/run-demo.sh
+```bash
+ls -lh /mnt/lvm-manager
+tail -n 10 logs/history.csv
+df -hT /mnt/lvm-manager
+sudo pvs
+sudo vgs
+sudo lvs
+```
 
-## Mode simulation
-
-Le moniteur lancé manuellement reste en simulation par défaut. Sans ALLOW_LV_EXTEND=YES, il affiche la décision sans modifier le stockage.
-
-## Vérification
-
-    ls -lh /mnt/lvm-manager
-    tail -n 10 logs/history.csv
-    df -hT /mnt/lvm-manager
-    sudo lvs
-    sudo vgs
-
-Le CSV contient timestamp,operation,filename,size_mb.
+Le CSV contient `timestamp,operation,filename,size_mb`.
