@@ -96,13 +96,13 @@ Ouvrir un deuxième terminal et exécuter :
     cd ~/LVM-Manager
     LM_MOUNT_POINT=/mnt/lvm-manager \
     LM_MAX_FILES=100 \
-    LM_CREATE_RATE=110 \
-    LM_DELETE_RATE=8 \
-    LM_FILE_MIN_MB=90 \
+    LM_CREATE_RATE=120 \
+    LM_DELETE_RATE=1 \
+    LM_FILE_MIN_MB=95 \
     LM_FILE_MAX_MB=100 \
     ./build/lvm-manager
 
-Le terminal C affiche les créations [CREATE], les suppressions [DELETE], la taille des fichiers et le nombre de fichiers actifs. Le taux de suppression à 8/minute rend les suppressions plus susceptibles d'être visibles pendant une démonstration courte. Les événements suivent un processus de Poisson : leur fréquence est aléatoire, donc le nombre exact et le moment des suppressions ne sont pas garantis.
+Le terminal C affiche les créations [CREATE], les suppressions [DELETE], la taille des fichiers et le nombre de fichiers actifs. Le taux de suppression à 1/minute rend les suppressions permet d'observer occasionnellement une suppression sans freiner fortement le remplissage. Les événements suivent un processus de Poisson : leur fréquence est aléatoire, donc le nombre exact et le moment des suppressions ne sont pas garantis.
 
 Le générateur est limité à 100 fichiers simultanés. Les fichiers sont créés sur /mnt/lvm-manager et consomment réellement l'espace du LV.
 
@@ -144,10 +144,10 @@ La première commande affiche les fichiers ciblés ; vérifier la liste avant d'
 | LM_EXTENSION_GB | 1 | Pas d'extension (Gio) |
 | LM_MAX_LV_GB | 20 | Plafond du LV (Gio) |
 | LM_MONITOR_INTERVAL | 2 | Intervalle de surveillance (secondes) |
-| LM_CREATE_RATE | 110 | Taux moyen de création par minute |
-| LM_DELETE_RATE | 8 | Taux moyen de suppression par minute |
+| LM_CREATE_RATE | 120 | Taux moyen de création par minute |
+| LM_DELETE_RATE | 1 | Taux moyen de suppression par minute |
 | LM_MAX_FILES | 100 | Nombre maximal de fichiers simultanés |
-| LM_FILE_MIN_MB | 90 | Taille minimale des fichiers (Mio) |
+| LM_FILE_MIN_MB | 95 | Taille minimale des fichiers (Mio) |
 | LM_FILE_MAX_MB | 100 | Taille maximale des fichiers (Mio) |
 
 Les taux sont des moyennes, pas des délais fixes. La durée avant d'atteindre 90 % dépend de l'espace déjà utilisé, des tirages aléatoires et des performances de la machine.
