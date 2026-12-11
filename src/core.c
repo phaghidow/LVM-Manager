@@ -95,6 +95,19 @@ unsigned int config_max_files(void)
     return (unsigned int)count;
 }
 
+/* Keep at least this much free space on every managed filesystem. */
+unsigned int config_min_free_mb(void)
+{
+    const char *value = getenv("LM_MIN_FREE_MB");
+    char *end = NULL;
+    unsigned long size;
+    if (!value || !*value) return LM_DEFAULT_MIN_FREE_MB;
+    size = strtoul(value, &end, 10);
+    if (end == value || *end != '\0' || size < 512UL || size > 1048576UL)
+        return LM_DEFAULT_MIN_FREE_MB;
+    return (unsigned int)size;
+}
+
 /* Exponential inter-arrival time: lambda events/minute => mean 60/lambda seconds. */
 unsigned int poisson_delay_milliseconds(double lambda, unsigned int *seed)
 {
