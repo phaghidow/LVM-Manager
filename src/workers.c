@@ -27,9 +27,10 @@ void *creator_thread(void *argument)
     unsigned int seed = worker_seed(0x13579U);
 
     for (;;) {
-        double recent_rate = history_rate_per_minute(manager->history_file, "CREATE");
-        double rate = recent_rate > 0.0 ? recent_rate : config_initial_create_rate();
-        unsigned int delay = poisson_delay_seconds(rate, &seed);
+        unsigned int delay = poisson_delay_milliseconds(
+            config_initial_create_rate(), &seed);
+        unsigned int min_mb = config_file_min_mb();
+        unsigned int max_mb = config_file_max_mb();
         unsigned int size_mb;
         char filename[128];
         char temporary_path[1024];
@@ -37,7 +38,7 @@ void *creator_thread(void *argument)
         int descriptor;
         int allocation_error;
 
-        if (manager_wait_seconds(manager, delay) != 0)
+        if (manager_wait_milliseconds(manager, delay) != 0)
             break;
 
         pthread_mutex_lock(&manager->mutex);
@@ -47,9 +48,7 @@ void *creator_thread(void *argument)
         }
         pthread_mutex_unlock(&manager->mutex);
 
-        size_mb = LM_MIN_FILE_MB +
-                  (unsigned int)(rand_r(&seed) %
-                  (LM_MAX_FILE_MB - LM_MIN_FILE_MB + 1U));
+        size_mb = min_mb + (unsigned int)(rand_r(&seed) % (max_mb - min_mb + 1U));
 
         (void)snprintf(filename, sizeof filename, "lvm_file_%ld_%u.dat",
                        (long)time(NULL), rand_r(&seed));
@@ -58,32 +57,32 @@ void *creator_thread(void *argument)
                 (int)sizeof temporary_path ||
             snprintf(final_path, sizeof final_path, "%s/%s",
                      manager->mount_point, filename) >= (int)sizeof final_path) {
-            fprintf(stderr, "Chemin de fichier trop long.\n");
+            fprintf(stderr, "[CREATE][ERREUR] Chemin de fichier trop long.\n");
             continue;
         }
 
         descriptor = open(temporary_path, O_CREAT | O_EXCL | O_WRONLY, 0644);
         if (descriptor < 0) {
-            perror("open fichier temporaire");
+            perror("[CREATE] open fichier temporaire");
             continue;
         }
 
         allocation_error = posix_fallocate(
             descriptor, 0, (off_t)size_mb * 1024 * 1024);
         if (allocation_error != 0) {
-            fprintf(stderr, "posix_fallocate : %s\n", strerror(allocation_error));
+            fprintf(stderr, "[CREATE][ERREUR] Allocation de %u Mio : %s\n",
+                    size_mb, strerror(allocation_error));
             (void)close(descriptor);
             (void)unlink(temporary_path);
             continue;
         }
 
         if (close(descriptor) != 0) {
-            perror("close fichier");
+            perror("[CREATE] close fichier");
             (void)unlink(temporary_path);
             continue;
         }
 
-        /* Publication et compteur protégés ensemble contre le thread Deleter. */
         pthread_mutex_lock(&manager->mutex);
         if (manager->stopping ||
             manager->active_files >= config_max_files()) {
@@ -97,7 +96,7 @@ void *creator_thread(void *argument)
             pthread_mutex_unlock(&manager->mutex);
             (void)unlink(temporary_path);
             errno = saved_errno;
-            perror("rename fichier");
+            perror("[CREATE] publication du fichier");
             continue;
         }
 
@@ -108,11 +107,10 @@ void *creator_thread(void *argument)
 
             if (history_append(manager->history_file, "CREATE",
                                filename, size_mb) != 0)
-                perror("historique CREATE");
+                perror("[HISTORY] CREATE");
 
-            printf("[CREATE] %s (%u Mo), actifs=%zu\n",
-                   filename, size_mb, active);
-            fflush(stdout);
+            printf("[CREATE] %-34s | %3u Mio | actifs %3zu/%u\n",
+                   filename, size_mb, active, config_max_files());
         }
     }
 
@@ -134,15 +132,11 @@ void *deleter_thread(void *argument)
         char deleted_name[NAME_MAX + 1];
         int deleted = 0;
         size_t active = 0;
+        unsigned int delay = poisson_delay_milliseconds(
+            config_initial_delete_rate(), &seed);
 
-        {
-            double recent_rate = history_rate_per_minute(manager->history_file, "DELETE");
-            double rate = recent_rate > 0.0 ? recent_rate : config_initial_delete_rate();
-            unsigned int delay = poisson_delay_seconds(rate, &seed);
-
-            if (manager_wait_seconds(manager, delay) != 0)
-                break;
-        }
+        if (manager_wait_milliseconds(manager, delay) != 0)
+            break;
 
         pthread_mutex_lock(&manager->mutex);
         if (manager->stopping || manager->active_files == 0) {
@@ -153,7 +147,7 @@ void *deleter_thread(void *argument)
         directory = opendir(manager->mount_point);
         if (!directory) {
             pthread_mutex_unlock(&manager->mutex);
-            perror("opendir");
+            perror("[DELETE] opendir");
             continue;
         }
 
@@ -193,9 +187,9 @@ void *deleter_thread(void *argument)
         if (deleted) {
             if (history_append(manager->history_file, "DELETE",
                                deleted_name, 0) != 0)
-                perror("historique DELETE");
-            printf("[DELETE] %s, actifs=%zu\n", deleted_name, active);
-            fflush(stdout);
+                perror("[HISTORY] DELETE");
+            printf("[DELETE] %-34s | actifs %3zu/%u\n",
+                   deleted_name, active, config_max_files());
         }
     }
 
