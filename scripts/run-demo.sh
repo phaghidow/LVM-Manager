@@ -21,7 +21,7 @@ MONITOR_LOG="$ROOT/logs/monitor.log"
 cleanup() {
     local pid=""
     if [[ -s "$PID_FILE" ]]; then
-        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+        pid="$(sudo cat "$PID_FILE" 2>/dev/null || true)"
     fi
     if [[ "$pid" =~ ^[0-9]+$ ]] &&
        sudo ps -p "$pid" -o args= 2>/dev/null | grep -Fq "$ROOT/scripts/monitor.sh"; then
@@ -70,7 +70,7 @@ echo "[3/5] Autorisation administrateur pour le moniteur..."
 sudo -v
 
 if [[ -s "$PID_FILE" ]]; then
-    old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    old_pid="$(sudo cat "$PID_FILE" 2>/dev/null || true)"
     if [[ "$old_pid" =~ ^[0-9]+$ ]] && sudo kill -0 "$old_pid" 2>/dev/null; then
         fail "Un moniteur LVM Manager est déjà actif (PID $old_pid)."
     fi
