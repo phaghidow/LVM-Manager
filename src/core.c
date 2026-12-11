@@ -34,7 +34,7 @@ int config_load_mount_points(manager_t *manager)
             manager->mount_count >= LM_MOUNT_COUNT) return -1;
         strcpy(manager->mount_points[manager->mount_count++], token);
     }
-    return manager->mount_count == LM_MOUNT_COUNT ? 0 : -1;
+    return manager->mount_count >= 1 && manager->mount_count <= LM_MOUNT_COUNT ? 0 : -1;
 }
 
 const char *config_history_file(void)
