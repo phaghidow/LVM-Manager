@@ -9,6 +9,7 @@ STEP="${LM_EXTENSION_GB:-1}"
 MAX_GB="${LM_MAX_LV_GB:-20}"
 INTERVAL="${LM_MONITOR_INTERVAL:-5}"
 ALLOW="${ALLOW_LV_EXTEND:-NO}"
+GIB_BYTES=1073741824
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 
@@ -19,7 +20,7 @@ for command in df vgs lvs lvextend mountpoint findmnt readlink awk sleep date; d
     }
 done
 
-[[ "$THRESHOLD" =~ ^([1-9]?[0-9]|100)$ &&
+[[ "$THRESHOLD" =~ ^([1-9]|[1-9][0-9]|100)$ &&
    "$STEP" =~ ^[1-9][0-9]*$ &&
    "$MAX_GB" =~ ^[1-9][0-9]*$ &&
    "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || {
@@ -32,11 +33,15 @@ done
     exit 1
 }
 
+if (( EUID != 0 )); then
+    echo "Le moniteur doit être lancé avec sudo pour lire les métadonnées LVM." >&2
+    exit 1
+fi
+
+STEP_BYTES=$((STEP * GIB_BYTES))
+MAX_BYTES=$((MAX_GB * GIB_BYTES))
+
 if [[ "$ALLOW" == "YES" ]]; then
-    if (( EUID != 0 )); then
-        echo "Le mode actif exige les privilèges administrateur." >&2
-        exit 1
-    fi
     log "MODE ACTIF : une extension LVM pourra être demandée après vérification du montage."
 else
     log "SIMULATION : aucune modification du stockage (ALLOW_LV_EXTEND=YES requis)."
@@ -64,30 +69,28 @@ while true; do
 
     used="$(df -P "$MOUNT_POINT" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')"
     if [[ "$used" =~ ^[0-9]+$ ]] && (( used >= THRESHOLD )); then
-        free="$(vgs --noheadings --units g --nosuffix -o vg_free "$VG" 2>/dev/null |
-            awk 'NR==1 {print int($1)}' || true)"
-        current="$(lvs --noheadings --units g --nosuffix -o lv_size "$VG/$LV" 2>/dev/null |
-            awk 'NR==1 {print int($1)}' || true)"
+        free_bytes="$(vgs --noheadings --units b --nosuffix -o vg_free "$VG" 2>/dev/null |
+            awk 'NF {print int($1); exit}' || true)"
+        current_bytes="$(lvs --noheadings --units b --nosuffix -o lv_size "$VG/$LV" 2>/dev/null |
+            awk 'NF {print int($1); exit}' || true)"
 
-        if [[ "$free" =~ ^[0-9]+$ && "$current" =~ ^[0-9]+$ ]]; then
-            remaining=$((MAX_GB - current))
-            addition="$STEP"
-            (( addition > free )) && addition="$free"
-            (( addition > remaining )) && addition="$remaining"
+        if [[ "$free_bytes" =~ ^[0-9]+$ && "$current_bytes" =~ ^[0-9]+$ ]]; then
+            remaining_bytes=$((MAX_BYTES - current_bytes))
 
-            if (( addition > 0 )); then
+            # N'ajouter que le pas complet si l'espace libre et le plafond le permettent.
+            if (( free_bytes >= STEP_BYTES && remaining_bytes >= STEP_BYTES )); then
                 if [[ "$ALLOW" == "YES" ]]; then
-                    log "Demande d'extension de +${addition}G pour $VG/$LV."
-                    lvextend -r -L "+${addition}G" "$VG/$LV"
+                    log "Demande d'extension de +${STEP}G pour $VG/$LV."
+                    lvextend -r -L "+${STEP}G" "$VG/$LV"
                     df -h "$MOUNT_POINT"
                 else
-                    log "Simulation : lvextend -r -L +${addition}G $VG/$LV"
+                    log "Simulation : lvextend -r -L +${STEP}G $VG/$LV"
                 fi
             else
-                log "Aucune extension possible (plafond LV ou espace VG)."
+                log "Aucune extension possible avec un pas complet de ${STEP}G (espace VG insuffisant ou plafond de ${MAX_GB}G atteint)."
             fi
         else
-            log "Lecture des tailles VG/LV impossible; vérifier la configuration."
+            log "Lecture des tailles VG/LV impossible; vérifier les noms et les droits LVM."
         fi
     fi
 
